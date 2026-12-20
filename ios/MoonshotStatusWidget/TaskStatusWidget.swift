@@ -88,6 +88,12 @@ private struct TaskDisplay {
     HStack(spacing: 7) {
       FoldedMark()
       Text("AI 任务").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+      if !stale && !secondary.isEmpty {
+        Text(state.observedAt, style: .time)
+          .font(.caption.monospacedDigit().weight(.medium))
+          .foregroundStyle(.white.opacity(0.76))
+          .accessibilityLabel(Text("上次同步 \(state.observedAt, style: .time)"))
+      }
     }
     .lineLimit(1)
   }

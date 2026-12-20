@@ -153,7 +153,7 @@ struct TaskIslandSettings: View {
           .accessibilityIdentifier("tasks.island.visible")
       }
     } footer: {
-      Text("有进行中或待处理的任务时，显示已选主机的汇总。超过 45 秒没有新数据会提示刷新。")
+      Text("有进行中或待处理的任务时，显示已选主机的汇总。展开可查看同步时间，数据过期后由系统提示刷新。")
     }
     .onAppear { island.checkAvailability() }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in

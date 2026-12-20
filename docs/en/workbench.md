@@ -42,7 +42,7 @@ AI Sessions (AI 会话) keeps the project list and task composer for an individu
 
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 6) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 7) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 
@@ -54,7 +54,7 @@ Task Center refreshes each selected host independently while the app is in the f
 
 Open **主机与通知** in Task Center to select hosts and configure the two switches.
 
-- **灵动岛与锁屏** enables one aggregate Live Activity by default while selected hosts have running, queued or pending tasks. Tap it to open Task Center or press and hold to expand. After 45 seconds without fresh data it shows the last sync time and a refresh prompt. Terminal activities open the Terminal tab.
+- **灵动岛与锁屏** enables one aggregate Live Activity by default while selected hosts have running, queued or pending tasks. Tap it to open Task Center or press and hold to expand. The card includes the last sync time. Moonshot requests a stale indicator after 45 seconds, but iOS may delay the update. Terminal activities open the Terminal tab.
 - **任务通知** requires explicit permission. The first sync sets a baseline. Further syncs group new requests, failures, disconnections and transitions to idle by host and event type. Tapping a notification selects that host and filter. When a single current task matches, its detail can open directly. Replies require confirmation in the app.
 - **Background refresh** is requested when notifications are on. Foreground polling stops when you leave the app. When iOS allows a refresh, Moonshot reads session lists from selected hosts, sends local notifications and updates existing Live Activities. Requests specify a minimum delay of 15 minutes. iOS may defer or skip them. There is no APNs push or guarantee of timely delivery.
 - **Privacy**　System surfaces omit host names, paths and task text. The phone stores the host selection, random notification tokens, session identifier hashes and states for comparison across launches. Baselines older than one day are ignored. Deselecting a host clears its notifications. Task Center keeps 100 recent events in memory.

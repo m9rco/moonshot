@@ -56,6 +56,21 @@ final class MultiHostTests: XCTestCase {
     tap(app.buttons["tasks.settings"])
     tap(app.buttons["tasks.enableAll"])
     XCTAssertTrue(contains("上次同步").waitForExistence(timeout: 18))
+    let systemUI = ProcessInfo.processInfo.environment["MOONSHOT_QA_SYSTEM_UI"] == "1"
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    if systemUI {
+      XCTAssertTrue(contains("正在显示实时活动").waitForExistence(timeout: 8))
+      let notifications = app.switches["taskCenter.notifications"].firstMatch
+      XCTAssertTrue(notifications.exists)
+      if !notifications.isHittable { app.swipeUp() }
+      if notifications.value as? String != "1" {
+        notifications.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let allow = springboard.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["Allow", "允许"])).firstMatch
+        if allow.waitForExistence(timeout: 4) { allow.tap() }
+        let on = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: notifications)
+        XCTAssertEqual(XCTWaiter.wait(for: [on], timeout: 5), .completed)
+      }
+    }
     capture("settings")
     tap(app.buttons["完成"])
     XCTAssertTrue(item("确认上线计划").waitForExistence(timeout: 18))
@@ -64,6 +79,33 @@ final class MultiHostTests: XCTestCase {
     capture("center")
     tap(app.buttons["tasks.scope.进行中"])
     capture("running")
+    if systemUI {
+      XCUIDevice.shared.press(.home)
+      XCTAssertTrue(app.wait(for: .runningBackground, timeout: 4))
+      sleep(2)
+      capture("island")
+      let island = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.315, dy: 0.037))
+      island.press(forDuration: 0.65)
+      capture("expanded")
+      XCUIDevice.shared.press(.home)
+      sleep(1)
+      let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.001))
+      let bottom = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.84))
+      top.press(forDuration: 0.1, thenDragTo: bottom)
+      sleep(2)
+      capture("lock")
+      // SpringBoard can coalesce stale-date checks well past the requested threshold.
+      if ProcessInfo.processInfo.environment["MOONSHOT_QA_STALENESS"] == "1" {
+        sleep(125)
+        capture("stale")
+      }
+      XCUIDevice.shared.press(.home)
+      sleep(1)
+      island.tap()
+      XCTAssertTrue(app.wait(for: .runningForeground, timeout: 6))
+      XCTAssertTrue(item("确认上线计划").waitForExistence(timeout: 10))
+      tap(app.buttons["tasks.scope.进行中"])
+    }
     for (name, body) in [("检查家庭备份","家里已检查"),("审阅合并请求","办公室已检查"),("排查服务延迟","服务器已检查")] {
       tap(item(name))
       XCTAssertTrue(contains(body).waitForExistence(timeout: 9))
@@ -95,7 +137,22 @@ final class MultiHostTests: XCTestCase {
     tap(app.alerts.buttons["确认提交"].firstMatch)
     XCTAssertTrue(contains("主机已收到回复").waitForExistence(timeout: 8))
     tap(app.buttons["关闭"])
-    try signal("home.finish")
+    if systemUI {
+      let banner = springboard.descendants(matching: .any)["NotificationShortLookView"].firstMatch
+      // The office notification may have appeared before its review sheet closed.
+      _ = banner.waitForNonExistence(timeout: 12)
+      try signal("home.finish")
+      XCTAssertTrue(banner.waitForExistence(timeout: 14))
+      capture("banner")
+      banner.tap()
+      XCTAssertTrue(app.navigationBars["任务详情"].waitForExistence(timeout: 8))
+      XCTAssertTrue(contains("家里已完成检查").waitForExistence(timeout: 8))
+      capture("target")
+      tap(app.buttons["关闭"])
+      tap(app.buttons["tasks.host.all"])
+    } else {
+      try signal("home.finish")
+    }
     try signal("server.fail")
     tap(app.buttons["tasks.scope.结果"])
     XCTAssertTrue(contains("家里已完成检查").waitForExistence(timeout: 15))

@@ -24,6 +24,10 @@ test -f "$QA/ready" && TEST_RUNNER_MOONSHOT_QA_DIR="$QA" \
 
 测试自动配对三台主机、选择同步范围、核对来源并触发模拟回复、任务完成、失败和断线。测试结束后，回到脚本所在的终端按 Ctrl+C 停止服务。请勿公开带配对信息的测试日志。
 
+### 灵动岛与通知栏
+
+选用支持灵动岛的独立 iPhone 模拟器，在上面的 xcodebuild 前同时设置 `TEST_RUNNER_MOONSHOT_QA_SYSTEM_UI=1`。测试会在这台测试模拟器上允许本地通知，进入主屏、长按灵动岛、下拉通知中心，再轻点回到任务中心。另设 `TEST_RUNNER_MOONSHOT_QA_STALENESS=1` 会多等 125 秒并截取过期状态。收到家里的结果通知后，轻点横幅应打开家里的任务详情。可在 xcresult 中查看 `island`、`expanded`、`lock`、`stale`、`banner`、`target` 附件。系统界面使用简体中文或英文，保持模拟器解锁。
+
 ## 手动测试
 
 在工作台粘贴 `home.invite`、`office.invite`、`server.invite` 中的链接，逐台确认配对。在「任务中心」→「选择主机」打开全部三台主机的同步。可用 `pbcopy < "$QA/home.invite"` 复制第一条链接。链接包含配对码，请勿打印或分享，手动测试后清空剪贴板。
