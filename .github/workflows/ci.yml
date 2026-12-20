@@ -82,7 +82,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Moonshot.app"
-          xcrun lipo -verify_arch arm64 "$app/Moonshot"
+          xcrun lipo "$app/Moonshot" -verify_arch arm64
           echo "APP_PATH=$app" >> "$GITHUB_ENV"
       - name: Package unsigned IPA without app extensions
         if: inputs.package-ios && github.ref_type == 'tag'
