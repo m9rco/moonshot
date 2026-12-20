@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.0%20%285%29-e94b28" alt="App 0.2.0 (5)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%286%29-e94b28" alt="App 0.2.1 (6)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
@@ -28,6 +28,15 @@
 | 多主机任务中心 | 核对计划 | 接手原会话 |
 | :---: | :---: | :---: |
 | <img src="docs/images/center.png" width="240" alt="选中主机的任务列表" /> | <img src="docs/images/approval.png" width="240" alt="计划和回复草稿" /> | <img src="docs/images/handoff.png" width="240" alt="来源主机上的会话" /> |
+
+<details>
+<summary>查看灵动岛、锁屏与通知横幅</summary>
+
+| 灵动岛展开 | 锁屏实时活动 | 结果通知 |
+| :---: | :---: | :---: |
+| <img src="docs/images/expanded.png" width="240" alt="展开后查看任务计数" /> | <img src="docs/images/lock.png" width="240" alt="首次允许锁屏实时活动" /> | <img src="docs/images/banner.png" width="240" alt="隐藏主机和任务的结果提醒" /> |
+
+</details>
 
 *截图来自 iOS 模拟器，使用合成任务。*
 
@@ -52,7 +61,7 @@ cargo run --locked --release -p redlander-agent -- serve-lan
 2. 为其他电脑重复配对。进入「任务中心」→「选择主机」，勾选需要同步的主机。以后可从「管理主机」调整。
 3. 打开「待处理」核对目标和请求。支持手机回复的计划或问题需要你确认后才会发出。需要桌面授权的操作仍须在来源电脑处理。
 
-> **通知范围**　任务中心只在 App 位于前台时同步所选主机。开启「任务通知」后，可收到新检测到的任务变化和断线提醒。当前没有 APNs 后台推送。
+> **灵动岛与通知**　用 SideStore 安装时保留状态扩展。进入「任务中心 → 主机与通知」，可分别设置灵动岛和任务通知。锁屏仅显示数量、状态和时间。打开通知后会申请后台刷新，具体时间由 iOS 决定。[查看说明](docs/workbench.md#同步与通知)
 
 ## 构建与验证
 

@@ -82,23 +82,15 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
           app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Moonshot.app"
-          xcrun lipo "$app/Moonshot" -verify_arch arm64
           echo "APP_PATH=$app" >> "$GITHUB_ENV"
-      - name: Package unsigned IPA without app extensions
+      - name: Verify the iOS version against the release tag
         if: inputs.package-ios && github.ref_type == 'tag'
         shell: bash
         run: |
           version="$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")"
           [[ "v$version" == "$GITHUB_REF_NAME" ]] || { echo "iOS $version does not match $GITHUB_REF_NAME"; exit 1; }
-          ipa="$GITHUB_WORKSPACE/Moonshot-iOS-unsigned.ipa"
-          cd "$RUNNER_TEMP"
-          mkdir -p Payload
-          ditto "$APP_PATH" Payload/Moonshot.app
-          zip -qry "$ipa" Payload -x '*/PlugIns/*' '*/_CodeSignature/*' '*/embedded.mobileprovision'
-          unzip -tq "$ipa"
-          if unzip -Z1 "$ipa" | grep -E '/(PlugIns/|_CodeSignature/|embedded.mobileprovision$)'; then
-            exit 1
-          fi
+      - name: Package and verify unsigned IPA with Live Activities
+        run: scripts/package-ios.sh "$APP_PATH" Moonshot-iOS-unsigned.ipa
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: inputs.package-ios && github.ref_type == 'tag'
         with:

@@ -4,6 +4,8 @@ import SwiftUI
 /// to exactly one profile, including when the same session identifier exists on two machines.
 @MainActor
 final class TaskCenter: ObservableObject {
+  static let shared = TaskCenter(alerts: .shared, island: .shared)
+  private static let baselineKey = "moonshot.taskCenter.baseline.v1"
   @Published private(set) var selected: Set<UUID>
   @Published private(set) var history = TaskHistory()
   @Published private(set) var focusedID: UUID?
@@ -13,13 +15,18 @@ final class TaskCenter: ObservableObject {
   @Published private(set) var active = false
   private let defaults: UserDefaults
   private static let selectionKey = "moonshot.taskCenter.hosts.v1"
-  private let notify: @MainActor (UUID, TaskAlertKind) -> Void
+  private let alerts: TaskAlerts?
+  private let island: TaskIsland?
 
-  init(defaults: UserDefaults = .standard,
-       notify: @escaping @MainActor (UUID, TaskAlertKind) -> Void = { TaskAlerts.shared.send(hostID: $0, kind: $1) }) {
+  init(defaults: UserDefaults = .standard, alerts: TaskAlerts? = nil, island: TaskIsland? = nil) {
     self.defaults = defaults
-    self.notify = notify
+    self.alerts = alerts
+    self.island = island
     selected = Set((defaults.stringArray(forKey: Self.selectionKey) ?? []).compactMap(UUID.init(uuidString:)))
+    if alerts?.enabled == true, let data = defaults.data(forKey: Self.baselineKey),
+       let baseline = try? JSONDecoder().decode(TaskHistory.Checkpoint.self, from: data) {
+      history.restore(baseline, selected: selected)
+    }
   }
 
   deinit { for loop in loops.values { loop.cancel() } }
@@ -67,10 +74,16 @@ final class TaskCenter: ObservableObject {
       workers[id]?.disconnect()
       if focusedID == id { focusedID = nil }
     }
-    if selected != next {
+    let changed = selected != next
+    if changed {
       selected = next
       defaults.set(next.map(\.uuidString).sorted(), forKey: Self.selectionKey)
     }
+    alerts?.prune(to: next)
+    if changed { saveCheckpoint() }
+    if next.isEmpty { island?.update(nil) }
+    else if changed { island?.update(history.activity(for: selected)) }
+    else { updateIsland() }
     for id in next {
       workers[id]?.isMonitored = true
       if active { start(id) }
@@ -81,6 +94,7 @@ final class TaskCenter: ObservableObject {
     loops.removeValue(forKey: id)?.cancel()
     workers[id]?.isMonitored = false
     history.remove(id)
+    alerts?.remove(id)
   }
 
   func foreground(_ value: Bool) {
@@ -164,18 +178,61 @@ final class TaskCenter: ObservableObject {
   private func changed(_ id: UUID) {
     objectWillChange.send()
     guard selected.contains(id), let worker = workers[id] else { return }
-    if case .failed = worker.connectionState { publish(history.disconnected(id)) }
+    if case .failed = worker.connectionState, active || alerts == nil {
+      publish(history.disconnected(id))
+      updateIsland()
+    }
   }
 
   private func synced(_ id: UUID) {
     objectWillChange.send()
     guard selected.contains(id), let worker = workers[id], let host = worker.activeHost else { return }
-    publish(history.observe(host, sessions: worker.sessions))
+    guard active || alerts == nil else { return }
+    observe(host, sessions: worker.sessions)
+    updateIsland()
+  }
+
+  private func observe(_ host: HostProfile, sessions: [AgentSession]) {
+    let events = history.observe(host, sessions: sessions)
+    alerts?.reconcile(host.id, scopes: history.checkpoint.last[host.id] ?? [:])
+    publish(events)
   }
 
   private func publish(_ events: [TaskNotice]) {
-    guard active else { return }
-    var sent = Set<TaskAlertKind>()
-    for event in events where sent.insert(event.kind).inserted { notify(event.hostID, event.kind) }
+    // Each call is one confirmed host snapshot. Collapse simultaneous events by kind.
+    for group in Dictionary(grouping: events, by: \.kind).values { alerts?.send(group) }
+  }
+
+  private func updateIsland() {
+    if let island, let state = history.activity(for: selected) { island.update(state) }
+  }
+
+  func saveCheckpoint() {
+    guard alerts?.enabled == true, !selected.isEmpty else {
+      defaults.removeObject(forKey: Self.baselineKey)
+      return
+    }
+    var checkpoint = history.checkpoint
+    checkpoint.savedAt = Date()
+    defaults.set(try? JSONEncoder().encode(checkpoint), forKey: Self.baselineKey)
+  }
+
+  /// Background fetches never switch the foreground client or open a conversation.
+  func receiveBackground(_ results: [UUID: [AgentSession]], attempted: [HostProfile]) async {
+    guard !active, !Task.isCancelled, alerts?.enabled == true else { return }
+    for host in attempted {
+      guard selected.contains(host.id), let current = profiles.first(where: { $0.id == host.id }),
+            current.pin == host.pin, current.mode == host.mode else { continue }
+      if let sessions = results[host.id] {
+        observe(current, sessions: sessions)
+      } else if history.checkpoint.last[host.id] != nil {
+        publish(history.disconnected(host.id))
+      }
+    }
+    saveCheckpoint()
+    updateIsland()
+    await alerts?.flush()
+    guard !active, !Task.isCancelled else { return }
+    await island?.flush()
   }
 }

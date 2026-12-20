@@ -72,17 +72,8 @@ xcodebuild \
 
 APP_PATH="$STAGE_DIR/derived-moonshot/Build/Products/Release-iphoneos/Moonshot.app"
 VER="$(plutil -extract CFBundleShortVersionString raw "$APP_PATH/Info.plist")"
-WORK="$STAGE_DIR/pkg-moonshot"
-rm -rf "$WORK"
-mkdir -p "$WORK/Payload"
-ditto "$APP_PATH" "$WORK/Payload/Moonshot.app"
-rm -rf "$WORK/Payload/Moonshot.app/_CodeSignature" \
-       "$WORK/Payload/Moonshot.app/embedded.mobileprovision" \
-       "$WORK/Payload/Moonshot.app/PlugIns"
 MOONSHOT_IPA="$STAGE_DIR/out/Moonshot-${VER}.ipa"
-rm -f "$MOONSHOT_IPA"
-(cd "$WORK" && zip -qry "$MOONSHOT_IPA" Payload)
-echo "    Built: $MOONSHOT_IPA ($(stat -f%z "$MOONSHOT_IPA") bytes)"
+"$SCRIPT_DIR/package-ios.sh" "$APP_PATH" "$MOONSHOT_IPA"
 
 EXISTING_JSON="$STAGE_DIR/existing-apps.json"
 ssh "${SSH_OPTS[@]}" "$SSH_HOST" "cat '$REMOTE_DIR/apps.json' 2>/dev/null || true" > "$EXISTING_JSON" || true

@@ -8,6 +8,12 @@ final class MoonshotRouter: ObservableObject {
   @Published var terminalPath: [ClientProfile] = []
   @Published var showPairSheet = false
   @Published var bannerMessage: String?
+  @Published var taskDestination: TaskDestination?
+
+  func showTasks(_ destination: TaskDestination = TaskDestination()) {
+    taskDestination = destination
+    selectedTab = .tasks
+  }
 
   func open(_ host: HostProfile, session: AgentSession? = nil) {
     var path = NavigationPath()
@@ -31,7 +37,7 @@ final class MoonshotRouter: ObservableObject {
   func openShortcut(_ type: String) -> Bool {
     switch type {
     case "moonshot.hub": selectedTab = .hub
-    case "moonshot.tasks": selectedTab = .tasks
+    case "moonshot.tasks": showTasks()
     case "moonshot.ai": selectedTab = .redlander
     case "moonshot.terminal": selectedTab = .bluelander
     default: return false
@@ -111,6 +117,7 @@ final class MoonshotRouter: ObservableObject {
     case .bluelander(let target):
       selectedTab = .bluelander
       bluelanderLinks.open(target)
+    case .selectTab(.tasks): showTasks()
     case .selectTab(let tab):
       selectedTab = tab
     case .unsupported(let reason):

@@ -42,7 +42,7 @@ AI Sessions (AI 会话) keeps the project list and task composer for an individu
 
 ### What a phone reply does
 
-- Build iOS 0.2.0 (build 5) and `redlander-agent` 0.2.0 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 6) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 
@@ -52,9 +52,14 @@ Tap the conversation title to switch threads on the same host. Use the plus butt
 
 Task Center refreshes each selected host independently while the app is in the foreground. By default, each host returns up to 80 recent sessions from the last 30 days. The 0.2.0 agent can include older running, waiting and queued tasks within the query limit. Archived sessions stay out of Task Center. Hosts with running or queued work refresh about every 4 seconds, others about every 10 seconds. Offline retry intervals increase to a maximum of 60 seconds. Pull to refresh or tap **重试** to retry a single host.
 
-Enable **任务通知** under **主机与通知** and grant system permission. The first sync establishes a baseline so existing requests do not flood you with alerts. Later syncs can trigger local alerts for new requests, failures, disconnections or a change from active or pending to idle. Notifications omit host names and task content. Tapping one opens Task Center. **任务动态** keeps the latest 100 events in memory for the current app launch.
+Open **主机与通知** in Task Center to select hosts and configure the two switches.
 
-**Foreground only.** Polling pauses in the background. Moonshot does not use APNs remote push. On return, check the refreshed state. Brief changes between polls may go unnoticed.
+- **灵动岛与锁屏** enables one aggregate Live Activity by default while selected hosts have running, queued or pending tasks. Tap it to open Task Center or press and hold to expand. After 45 seconds without fresh data it shows the last sync time and a refresh prompt. Terminal activities open the Terminal tab.
+- **任务通知** requires explicit permission. The first sync sets a baseline. Further syncs group new requests, failures, disconnections and transitions to idle by host and event type. Tapping a notification selects that host and filter. When a single current task matches, its detail can open directly. Replies require confirmation in the app.
+- **Background refresh** is requested when notifications are on. Foreground polling stops when you leave the app. When iOS allows a refresh, Moonshot reads session lists from selected hosts, sends local notifications and updates existing Live Activities. Requests specify a minimum delay of 15 minutes. iOS may defer or skip them. There is no APNs push or guarantee of timely delivery.
+- **Privacy**　System surfaces omit host names, paths and task text. The phone stores the host selection, random notification tokens, session identifier hashes and states for comparison across launches. Baselines older than one day are ignored. Deselecting a host clears its notifications. Task Center keeps 100 recent events in memory.
+
+In SideStore, choose **Keep Extensions** if prompted. Sign the app and its embedded `MoonshotStatusWidget.appex`. If **主机与通知** reports a missing extension, reinstall the full IPA. To package an unsigned device build locally, use `scripts/package-ios.sh /path/to/Release-iphoneos/Moonshot.app target/Moonshot.ipa`.
 
 ## Run tests
 

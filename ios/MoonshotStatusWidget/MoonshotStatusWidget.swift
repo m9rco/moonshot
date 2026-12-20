@@ -5,7 +5,16 @@ import WidgetKit
 private let bluelanderBlue = Color(red: 0.220, green: 0.741, blue: 0.973)
 
 @main
-struct MoonshotStatusWidget: Widget {
+struct MoonshotStatusWidget: WidgetBundle {
+  var body: some Widget {
+    TaskStatusWidget()
+    TerminalStatusWidget()
+  }
+}
+
+private struct TerminalStatusWidget: Widget {
+  private let destination = URL(string: "moonshot://bluelander")
+
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: TerminalActivity.self) { context in
       let state = displayState(context)
@@ -23,6 +32,7 @@ struct MoonshotStatusWidget: Widget {
       .activitySystemActionForegroundColor(bluelanderBlue)
       .foregroundStyle(.white)
       .accessibilityElement(children: .combine)
+      .widgetURL(destination)
     } dynamicIsland: { context in
       let state = displayState(context)
       return DynamicIsland {
@@ -51,6 +61,7 @@ struct MoonshotStatusWidget: Widget {
           .accessibilityLabel(state.phase.title)
       }
       .keylineTint(tint(state))
+      .widgetURL(destination)
     }
   }
 

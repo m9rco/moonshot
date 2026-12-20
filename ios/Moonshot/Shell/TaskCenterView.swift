@@ -72,10 +72,37 @@ struct TaskCenterView: View {
           ContentUnavailableView("此主机已移除", systemImage: "desktopcomputer")
         }
       }
+      .onChange(of: router.taskDestination, initial: true) { _, request in
+        if let request { follow(request) }
+      }
+      .onChange(of: review?.id) { _, id in
+        if id == nil, let request = router.taskDestination { follow(request) }
+      }
       .onChange(of: center.selected) { _, selection in
         if let id = hostFilter, !selection.contains(id) { hostFilter = nil }
         if let review, !selection.contains(review.host.id) { self.review = nil }
       }
+    }
+  }
+
+  private func follow(_ request: TaskDestination) {
+    // Don't discard an unsent approval when a notification arrives over its sheet.
+    guard review == nil else { return }
+    router.taskDestination = nil
+    let canOpenDetail = !settings && !activity && handoff == nil
+    settings = false
+    activity = false
+    handoff = nil
+    query = ""
+    searching = false
+    focusSearch = false
+    hostFilter = request.hostID.flatMap { center.selected.contains($0) ? $0 : nil }
+    scope = request.scope
+    if canOpenDetail, let hostFilter, let key = request.fingerprint,
+       let match = center.rows.first(where: {
+         $0.host.id == hostFilter && $0.scope == scope && $0.id.fingerprint == key
+       }) {
+      review = match
     }
   }
 
@@ -362,6 +389,7 @@ private struct TaskCenterSettings: View {
         } footer: {
           Text("选中的主机在前台独立刷新。关闭同步会断开当前连接，保留配对和远端任务。")
         }
+        TaskIslandSettings()
         TaskAlertSettings()
       }
       .font(.subheadline)

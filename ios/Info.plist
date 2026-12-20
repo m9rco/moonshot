@@ -79,6 +79,14 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Moonshot connects directly to your Redlander and Bluelander hosts over local Wi-Fi.</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>dev.moonshot.mobile.tasks.refresh</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

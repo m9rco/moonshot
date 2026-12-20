@@ -5,5 +5,5 @@ release: ../.github/workflows/release.yml
 # Main branch and PR checks build iOS without signing and run Rust tests on Linux.
 # Pushing vMAJOR.MINOR.PATCH runs the same checks and verifies both the Rust
 # workspace and iOS app versions. The release job creates a draft containing
-# Linux x86_64 and Apple Silicon CLI archives, an unsigned IPA without app
-# extensions, and SHA256SUMS. It does not contact private SideStore sources.
+# Linux x86_64 and Apple Silicon CLI archives, an unsigned IPA with the
+# MoonshotStatusWidget extension, and SHA256SUMS. It does not contact private SideStore sources.

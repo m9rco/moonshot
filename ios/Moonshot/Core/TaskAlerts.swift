@@ -2,8 +2,16 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-enum TaskAlertKind: String {
+enum TaskAlertKind: String, CaseIterable {
   case attention, failure, offline, result
+
+  var scope: TaskScope {
+    switch self {
+    case .attention: return .attention
+    case .failure, .offline: return .failures
+    case .result: return .results
+    }
+  }
 
   var message: String {
     switch self {
@@ -15,14 +23,30 @@ enum TaskAlertKind: String {
   }
 }
 
+struct TaskDestination: Identifiable, Equatable {
+  let id = UUID()
+  var hostID: UUID?
+  var scope: TaskScope = .all
+  var fingerprint: String?
+}
+
 @MainActor
 final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
   static let shared = TaskAlerts()
   private static let preference = "moonshot.taskAlerts.enabled"
   private static let category = "moonshot.taskCenter"
   private let defaults: UserDefaults
-  // Only an opaque, per-launch token leaves the app process, never a host or task ID.
-  private var tokens: [UUID: UUID] = [:]
+  // Only random identifiers and a status cross into Notification Center.
+  private static let tokenKey = "moonshot.taskAlerts.tokens"
+  private var tokens: [UUID: UUID] {
+    didSet { defaults.set(try? JSONEncoder().encode(tokens), forKey: Self.tokenKey) }
+  }
+  private static let targetKey = "moonshot.taskAlerts.targets"
+  private var targets: [String: Set<String>] {
+    didSet { defaults.set(try? JSONEncoder().encode(targets), forKey: Self.targetKey) }
+  }
+  private let deliver: (UNNotificationRequest) async throws -> Void
+  private var delivery: Task<Void, Never>?
 
   @Published private(set) var enabled: Bool {
     didSet { defaults.set(enabled, forKey: Self.preference) }
@@ -30,10 +54,20 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   @Published private(set) var requesting = false
   @Published private(set) var denied = false
   @Published private(set) var errorMessage: String?
-  @Published var wantsTaskCenter = false
+  @Published var destination: TaskDestination?
+  var wantsTaskCenter: Bool { destination != nil }
 
-  init(defaults: UserDefaults = .standard) {
+  init(defaults: UserDefaults = .standard, deliver: @escaping (UNNotificationRequest) async throws -> Void = {
+    try await UNUserNotificationCenter.current().add($0)
+  }) {
     self.defaults = defaults
+    self.deliver = deliver
+    targets = defaults.data(forKey: Self.targetKey).flatMap {
+      try? JSONDecoder().decode([String: Set<String>].self, from: $0)
+    } ?? [:]
+    tokens = defaults.data(forKey: Self.tokenKey).flatMap {
+      try? JSONDecoder().decode([UUID: UUID].self, from: $0)
+    } ?? [:]
     enabled = defaults.bool(forKey: Self.preference)
     super.init()
   }
@@ -43,7 +77,11 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   }) async {
     guard !requesting else { return }
     errorMessage = nil
-    guard value else { enabled = false; return }
+    guard value else {
+      enabled = false
+      for id in Array(tokens.keys) { remove(id) }
+      return
+    }
     requesting = true
     defer { requesting = false }
     do {
@@ -60,47 +98,89 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
     let settings = await UNUserNotificationCenter.current().notificationSettings()
     guard !Task.isCancelled, !requesting else { return }
     denied = settings.authorizationStatus == .denied
-    if denied || settings.authorizationStatus == .notDetermined { enabled = false }
+    if denied || settings.authorizationStatus == .notDetermined { await setEnabled(false) }
   }
 
-  func request(hostID: UUID, kind: TaskAlertKind) -> UNNotificationRequest? {
+  func request(hostID: UUID, kind: TaskAlertKind, count: Int = 1) -> UNNotificationRequest? {
     guard enabled else { return nil }
     let token = tokens[hostID] ?? UUID()
-    tokens[hostID] = token
+    if tokens[hostID] == nil { tokens[hostID] = token }
     let content = UNMutableNotificationContent()
-    content.title = "AI 任务中心"
+    content.title = count > 1 ? "AI 任务中心 · \(count) 项更新" : "AI 任务中心"
     content.body = kind.message
     content.categoryIdentifier = Self.category
-    content.threadIdentifier = Self.category
+    content.threadIdentifier = token.uuidString
     if kind != .result { content.sound = .default }
     return UNNotificationRequest(
       identifier: "\(token.uuidString).\(kind.rawValue)", content: content, trigger: nil
     )
   }
 
-  func send(hostID: UUID, kind: TaskAlertKind) {
-    guard UIApplication.shared.applicationState == .active,
-          let request = request(hostID: hostID, kind: kind) else { return }
-    Task {
-      guard enabled else { return }
+  func send(_ events: [TaskNotice]) {
+    guard enabled, let event = events.first,
+          let request = request(hostID: event.hostID, kind: event.kind, count: events.count) else { return }
+    let keys = Set(events.compactMap { $0.key?.fingerprint })
+    targets[request.identifier] = keys
+    let previous = delivery
+    delivery = Task {
+      await previous?.value
+      guard enabled, targets[request.identifier] == keys else { return }
       do {
-        try await UNUserNotificationCenter.current().add(request)
+        try await deliver(request)
+        if targets[request.identifier] == nil { clear([request.identifier]) }
       } catch {
         errorMessage = "系统通知发送失败，请在任务中心查看更新。"
       }
     }
   }
 
-  func receive(category: String, action: String) {
+  func flush() async { await delivery?.value }
+
+  func prune(to selected: Set<UUID>) {
+    for id in Set(tokens.keys).subtracting(selected) { remove(id) }
+  }
+
+  func remove(_ hostID: UUID) {
+    guard let token = tokens.removeValue(forKey: hostID) else { return }
+    clear(TaskAlertKind.allCases.map { "\(token.uuidString).\($0.rawValue)" })
+  }
+
+  func reconcile(_ hostID: UUID, scopes: [String: TaskScope]) {
+    guard let token = tokens[hostID] else { return }
+    let resolved = TaskAlertKind.allCases.compactMap { kind -> String? in
+      let id = "\(token.uuidString).\(kind.rawValue)"
+      guard let keys = targets[id] else { return nil }
+      if kind == .offline { return id }
+      return keys.contains { scopes[$0] == kind.scope } ? nil : id
+    }
+    clear(resolved)
+  }
+
+  private func clear(_ ids: [String]) {
+    guard !ids.isEmpty else { return }
+    targets = targets.filter { !ids.contains($0.key) }
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: ids)
+    center.removeDeliveredNotifications(withIdentifiers: ids)
+  }
+
+  func receive(category: String, action: String, identifier: String = "") {
     guard category == Self.category, action == UNNotificationDefaultActionIdentifier else { return }
-    wantsTaskCenter = true
+    let parts = identifier.split(separator: ".")
+    guard parts.count == 2, let token = UUID(uuidString: String(parts[0])),
+          let kind = TaskAlertKind(rawValue: String(parts[1])) else {
+      destination = TaskDestination()
+      return
+    }
+    destination = TaskDestination(hostID: tokens.first { $0.value == token }?.key,
+                                  scope: kind.scope, fingerprint: targets[identifier]?.count == 1 ? targets[identifier]?.first : nil)
   }
 
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
   ) async {
     await receive(category: response.notification.request.content.categoryIdentifier,
-                  action: response.actionIdentifier)
+                  action: response.actionIdentifier, identifier: response.notification.request.identifier)
   }
 
   nonisolated func userNotificationCenter(
@@ -120,10 +200,10 @@ struct TaskAlertSettings: View {
 
   var body: some View {
     Section {
-      Toggle("任务通知", isOn: Binding(
+      Toggle(isOn: Binding(
         get: { alerts.enabled },
         set: { value in Task { await alerts.setEnabled(value) } }
-      ))
+      )) { Label("任务通知", systemImage: "bell") }
       .accessibilityIdentifier("taskCenter.notifications")
       .disabled(alerts.requesting || alerts.denied)
       if alerts.denied, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
@@ -136,7 +216,7 @@ struct TaskAlertSettings: View {
         } else if let message = alerts.errorMessage {
           Text(message)
         }
-        Text("仅在 Moonshot 位于前台时检测待处理任务、异常、主机断线和新结果。通知隐藏主机名与任务内容。")
+        Text("提醒待处理、异常、断线和新结果。开启后也会在系统允许时后台刷新已选主机，时间由 iOS 决定。通知隐藏主机名与任务内容。")
       }
     }
     .task { await alerts.refreshPermission() }

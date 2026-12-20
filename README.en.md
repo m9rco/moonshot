@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/en/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.0%20%285%29-e94b28" alt="App 0.2.0 (5)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%286%29-e94b28" alt="App 0.2.1 (6)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
@@ -28,6 +28,15 @@
 | Task Center | Review a plan | Resume a session |
 | :---: | :---: | :---: |
 | <img src="docs/images/center.png" width="240" alt="Tasks from selected hosts" /> | <img src="docs/images/approval.png" width="240" alt="Plan and reply draft" /> | <img src="docs/images/handoff.png" width="240" alt="Conversation on the source host" /> |
+
+<details>
+<summary>Dynamic Island, Lock Screen and notification banners</summary>
+
+| Dynamic Island | Lock Screen | Local alert |
+| :---: | :---: | :---: |
+| <img src="docs/images/expanded.png" width="240" alt="Expanded task counts" /> | <img src="docs/images/lock.png" width="240" alt="Live Activity on first use" /> | <img src="docs/images/banner.png" width="240" alt="Notification without task details" /> |
+
+</details>
 
 *iOS Simulator screenshots with synthetic tasks. The app interface is in Chinese.*
 
@@ -52,7 +61,7 @@ cargo run --locked --release -p redlander-agent -- serve-lan
 2. Repeat for each computer. In Task Center, tap **选择主机** to select the hosts to sync. Use **管理主机** to change the selection later.
 3. Open **待处理** to check the destination and request. Supported plans and questions require your confirmation before Moonshot sends a reply. Desktop permission prompts still require action on the source computer.
 
-> **Notifications**　Task Center syncs selected hosts while the app is in the foreground. Enable **任务通知** for local alerts about newly detected changes and disconnections. Moonshot does not use APNs for background delivery.
+> **Dynamic Island and notifications**　Keep the status extension when installing with SideStore. Open **主机与通知** in Task Center. Live Activities show only counts and freshness. Enable notifications to receive local alerts and request occasional background refreshes. iOS controls timing. [Details](docs/en/workbench.md#sync-and-notifications)
 
 ## Build and test
 

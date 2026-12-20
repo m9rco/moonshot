@@ -37,12 +37,13 @@ struct MoonshotShellView: View {
     .onChange(of: [redlander.isNetworkAvailable, redlander.isOnWiFi], initial: true) { _, _ in
       center.network(available: redlander.isNetworkAvailable, wifi: redlander.isOnWiFi)
     }
-    .onChange(of: alerts.wantsTaskCenter, initial: true) { _, requested in
-      if requested {
-        router.selectedTab = .tasks
-        alerts.wantsTaskCenter = false
+    .onChange(of: alerts.destination, initial: true) { _, requested in
+      if let requested {
+        router.showTasks(requested)
+        alerts.destination = nil
       }
     }
+    .onChange(of: alerts.enabled) { _, _ in center.saveCheckpoint() }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
       profiles.importBootstrapIfPresent()
     }

@@ -4,12 +4,19 @@ import UserNotifications
 
 @main
 final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
+  static let catalog = AppStore()
+
   func application(
     _ app: UIApplication,
     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = TaskAlerts.shared
     NativeWebSocketBridge.register()
+    TaskCenter.shared.synchronize(with: Self.catalog)
+    TaskBackgroundRefresh.shared.register()
+    if ProcessInfo.processInfo.arguments.contains("--check-status-extension") {
+      print("Moonshot status extension installed: \(TaskIsland.installed)")
+    }
     if #available(iOS 16.1, *) { TerminalIsland.clearPreviousLaunch() }
     // Export only the public SSH key (never the private seed) so paired Macs can inspect it via devicectl.
     do {
@@ -39,8 +46,8 @@ final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
 final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private let router = MoonshotRouter()
-  private let redlander = AppStore()
-  private let center = TaskCenter()
+  private let redlander = MoonshotAppDelegate.catalog
+  private let center = TaskCenter.shared
   private let bluelanderActivity = WorkspaceActivity()
   private let bluelanderEnrollment = EnrollmentStatus()
   private let bluelanderLinks = ClientImportLinks()
@@ -57,6 +64,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
 
   func sceneDidBecomeActive(_ scene: UIScene) {
+    TaskBackgroundRefresh.shared.cancel()
     bluelanderActivity.isActive = true
     redlander.refreshDeviceIdentityAndBootstrap()
     center.synchronize(with: redlander)
@@ -66,6 +74,11 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   func sceneWillResignActive(_ scene: UIScene) {
     bluelanderActivity.isActive = false
     center.foreground(false)
+  }
+
+  func sceneDidEnterBackground(_ scene: UIScene) {
+    center.saveCheckpoint()
+    TaskBackgroundRefresh.shared.schedule()
   }
 
   func sceneWillEnterForeground(_ scene: UIScene) {
@@ -84,7 +97,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let windowScene = scene as? UIWindowScene else { return }
     if let response = connectionOptions.notificationResponse {
       TaskAlerts.shared.receive(category: response.notification.request.content.categoryIdentifier,
-                                action: response.actionIdentifier)
+                                action: response.actionIdentifier, identifier: response.notification.request.identifier)
     }
     if let shortcut = connectionOptions.shortcutItem {
       router.openShortcut(shortcut.type)
