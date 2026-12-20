@@ -45,6 +45,37 @@ test -f "$QA/move.ready" && TEST_RUNNER_MOONSHOT_QA_MOVE_DIR="$QA" \
 
 可在 xcresult 中查看 `folded`、`moveform`、`moved` 三张截图。结束后在服务终端按 Ctrl+C 清理测试数据。
 
+### 拖动迁移、左滑归档与撤销
+
+使用新的空目录和未配对的独立模拟器运行[手势测试](../ios/MoonshotUITests/WorkspaceGestureTests.swift)。在仓库根目录启动单主机服务。
+
+```sh
+QA=$(mktemp -d /tmp/moonshot-lab-XXXXXX)
+echo "$QA"
+MOONSHOT_QA_MOVE=1 MOONSHOT_QA_GESTURES=1 python3 scripts/moonshot-multihost.py "$QA"
+```
+
+另开终端，将 `QA` 设为刚输出的目录。在 Xcode 工程包含新测试文件后运行以下命令。
+
+```sh
+test -f "$QA/ready" && test -f "$QA/gesture.ready" && TEST_RUNNER_MOONSHOT_QA_GESTURES_DIR="$QA" \
+  xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO -only-testing:MoonshotUITests/WorkspaceGestureTests test
+```
+
+如需在左侧抽屉里验证相同操作，重新启动一组干净的模拟器和测试主机，在上面的 xcodebuild 命令前增加环境变量 `TEST_RUNNER_MOONSHOT_QA_GESTURES_DRAWER=1`。关闭抽屉后还会检查当前对话显示的新路径。
+
+测试将「整理相册」从 `Backup` 拖到已折叠的 `Photo Library`，核对自动展开，再左滑目录、确认归档并撤销。服务通过独立的只读 SQLite 连接核对每一步，依次写入以下回执。
+
+|回执|预期|
+|---|---|
+|`gesture.moved`|仅「整理相册」的工作目录改变|
+|`gesture.archived`|目标目录内两条可见空闲会话和一条 31 天前的空闲会话归档，运行中的会话、子目录和此前已归档的记录保持原样|
+|`gesture.restored`|仅恢复本次归档的三条会话，保留迁移结果|
+
+界面同时核对运行中的 Codex 会话和等待中的 AGV 会话仍在列表。可在 xcresult 中查看 `dragmoved`、`archiveswipe`、`archiveconfirm`、`archived`、`restored`。结束后在服务终端按 Ctrl+C 清理测试数据。
+
 ### 灵动岛与通知栏
 
 选用支持灵动岛的独立 iPhone 模拟器，在上面的 xcodebuild 前同时设置 `TEST_RUNNER_MOONSHOT_QA_SYSTEM_UI=1`。测试会在这台测试模拟器上允许本地通知，进入主屏、长按灵动岛、下拉通知中心，再轻点回到任务中心。另设 `TEST_RUNNER_MOONSHOT_QA_STALENESS=1` 会多等 125 秒并截取过期状态。收到家里的结果通知后，轻点横幅应打开家里的任务详情。可在 xcresult 中查看 `island`、`expanded`、`lock`、`stale`、`banner`、`target` 附件。系统界面使用简体中文或英文，保持模拟器解锁。

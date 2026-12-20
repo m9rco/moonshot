@@ -519,7 +519,7 @@ pub async fn fetch_conversation_meta(session_id: &str) -> Option<AgvRemoteConvMe
     }
     let data = resp.json::<Value>().await.ok()?;
     let conv = data.get("conversation").unwrap_or(&data);
-    parse_agv_conv_meta(conv).map(|(_, meta)| meta)
+    parse_agv_conv_meta(conv).and_then(|(id, meta)| (id == session_id).then_some(meta))
 }
 
 /// Fetches archived & live metadata for Antigravity conversations from the local daemon hub.
@@ -779,6 +779,53 @@ pub fn list_sessions(
         }
     }
     Ok(out)
+}
+
+/// Read only directory bindings and run flags. AGV stores the roots as file
+/// URIs, so compare the same decoded first root used by the phone's grouping.
+pub(super) fn workspace_members(
+    cwd: &str,
+    only: Option<&str>,
+    remote: &HashMap<String, AgvRemoteConvMeta>,
+) -> Result<Vec<super::workspace_archive::Member>> {
+    let db = agv_home()?.join("conversation_summaries.db");
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    let conn = open_ro(&db)?;
+    let mut stmt = conn.prepare(
+        "SELECT conversation_id, COALESCE(workspace_uris, ''), COALESCE(status, ''), COALESCE(not_fully_idle,0)
+        FROM conversation_summaries WHERE parent_conversation_id = ''
+        AND (?1 IS NULL OR conversation_id = ?1 COLLATE BINARY)",
+    )?;
+    let mut rows = stmt.query([only])?;
+    let mut members = Vec::new();
+    let local_only = load_bridge_config().is_none();
+    while let Some(row) = rows.next()? {
+        if parse_first_workspace(&row.get::<_, String>(1)?) != cwd {
+            continue;
+        }
+        let id: String = row.get(0)?;
+        let meta = remote.get(&id);
+        let status: String = row.get(2)?;
+        let running = meta
+            .map(|m| m.running)
+            .unwrap_or(local_only && (status.contains("RUNNING") || row.get::<_, i64>(3)? != 0));
+        let busy = running
+            || !super::workspace_archive::valid_id(&id)
+            || (!local_only && only.is_some() && meta.is_none())
+            || has_pending_interaction_fast(&id, false)
+            || !list_native_queue(&id).is_empty();
+        let mut member = super::workspace_archive::Member::new(
+            AgentKind::Agv,
+            id,
+            meta.is_some_and(|m| m.archived),
+            busy,
+        );
+        member.local_only = local_only;
+        members.push(member);
+    }
+    Ok(members)
 }
 
 fn parse_first_workspace(raw: &str) -> String {

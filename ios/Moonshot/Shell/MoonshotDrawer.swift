@@ -9,6 +9,7 @@ struct MoonshotDrawer<Content: View>: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.layoutDirection) private var direction
   @GestureState private var drag = Drag()
+  @State private var workspaceFrames = DrawerWorkspaceFrames()
 
   init(title: String, subtitle: String, close: @escaping () -> Void,
        @ViewBuilder content: () -> Content) {
@@ -43,6 +44,7 @@ struct MoonshotDrawer<Content: View>: View {
             .ignoresSafeArea(.container, edges: [.vertical, .leading])
         }
         .contentShape(Rectangle())
+        .environment(\.drawerWorkspaceFrames, workspaceFrames)
         .simultaneousGesture(dismissGesture(width: width))
         .offset(x: -sign * width * drag.progress)
         .animation(reduceMotion || drag.progress > 0 ? nil : .snappy(duration: 0.22), value: drag.progress)
@@ -95,16 +97,36 @@ struct MoonshotDrawer<Content: View>: View {
         let distance = -sign * value.translation.width
         if state.horizontal == nil {
           state.horizontal = distance > abs(value.translation.height) * 1.2
+            && !workspaceFrames.contains(value.startLocation)
         }
         guard state.horizontal == true, width > 0 else { return }
         state.progress = min(1, max(0, distance / width))
       }
       .onEnded { value in
         let distance = -sign * value.translation.width
+        guard !workspaceFrames.contains(value.startLocation) else { return }
         guard drag.horizontal ?? (distance > abs(value.translation.height) * 1.2) else { return }
         if distance > width * 0.3 || -sign * value.predictedEndTranslation.width > width * 0.5 {
           close()
         }
       }
+  }
+}
+
+// List hosts rows separately, so row preferences do not reliably reach the
+// panel. Track visible headings without publishing scroll updates to the drawer.
+final class DrawerWorkspaceFrames: EnvironmentKey {
+  static let defaultValue: DrawerWorkspaceFrames? = nil
+  var headings: [String: CGRect] = [:]
+
+  func contains(_ point: CGPoint) -> Bool {
+    headings.values.contains { point.y >= $0.minY && point.y <= $0.maxY }
+  }
+}
+
+extension EnvironmentValues {
+  var drawerWorkspaceFrames: DrawerWorkspaceFrames? {
+    get { self[DrawerWorkspaceFrames.self] }
+    set { self[DrawerWorkspaceFrames.self] = newValue }
   }
 }

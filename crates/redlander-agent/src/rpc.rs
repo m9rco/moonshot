@@ -13,7 +13,8 @@ use redlander_core::{
         GitStatusParams, SessionArchiveParams, SessionCreateParams, SessionDetail,
         SessionGetParams, SessionListParams, SessionMoveParams, SessionQueueRemoveParams,
         SessionReplyParams, SessionSendParams, SessionStatus, SessionStreamEvent,
-        SessionTargetParams, TaskStep, TranscriptEntry, WireEnvelope,
+        SessionTargetParams, TaskStep, TranscriptEntry, WireEnvelope, WorkspaceArchiveParams,
+        WorkspaceArchivePreviewParams,
     },
 };
 use serde_json::{Value, json};
@@ -405,6 +406,7 @@ async fn dispatch(
                     "thumbnails",
                     "session_archive",
                     "session_move",
+                    "workspace_archive",
                     "session_reply",
                     "git_inspector"
                 ],
@@ -605,6 +607,25 @@ async fn dispatch(
                     st.change_sig = 0;
                 }
                 Ok(json!({ "session": session }))
+            }
+
+            "workspace.archive_preview" => {
+                let p: WorkspaceArchivePreviewParams = serde_json::from_value(params)?;
+                Ok(serde_json::to_value(
+                    manager.workspace_archive_preview(p.cwd).await?,
+                )?)
+            }
+
+            "workspace.set_archived" => {
+                let p: WorkspaceArchiveParams = serde_json::from_value(params)?;
+                let result = manager.set_workspace_archived(p).await?;
+                let mut seen = poll_seen.lock().await;
+                for item in &result.changed {
+                    if let Some(st) = seen.get_mut(&(item.agent, item.session_id.clone())) {
+                        st.change_sig = 0;
+                    }
+                }
+                Ok(serde_json::to_value(result)?)
             }
 
             "session.set_archived" => {

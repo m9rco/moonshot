@@ -47,9 +47,24 @@ def seed(home):
         ("shared", title, name + "已检查" + progress, "running", 5),
         ("result", done, result, "completed", 300),
     ]
+    library = cwd.parent / MOVE_PROJECT
+    directories = {}
+    gestures = home.name == "home" and os.environ.get("MOONSHOT_QA_GESTURES") == "1"
     if home.name == "home" and os.environ.get("MOONSHOT_QA_MOVE") == "1":
-        (cwd.parent / MOVE_PROJECT).mkdir()
+        library.mkdir()
+        directories["library"] = library
         rows.append(("library", "清点原片", "原片清单已生成。", "completed", 360))
+    if gestures:
+        # Keep just the two recent idle rows visible. Archive must also reach
+        # the older one, without touching descendants or previously archived rows.
+        age = 31 * 86400
+        (library / "Drafts").mkdir()
+        directories.update(shared=library, older=library, child=library / "Drafts", previous=library)
+        rows.extend([
+            ("older", "旧相册", "一个月前的结果。", "completed", age),
+            ("child", "相册草稿", "属于子目录。", "completed", age),
+            ("previous", "已归档的相册", "此前已归档。", "completed", age),
+        ])
     if home.name == "office":
         rows.append(("plan", "确认上线计划", "办公室准备分两批上线，第一批先验证测试环境。", "completed", 1))
     if home.name == "server":
@@ -68,16 +83,20 @@ def seed(home):
         """)
         for sid, heading, body, state, age in rows:
             ts = now - age
-            directory = cwd.parent / MOVE_PROJECT if sid == "library" else cwd
+            directory = directories.get(sid, cwd)
             db.execute("INSERT INTO threads (id,title,preview,cwd,updated_at_ms) VALUES (?,?,?,?,?)",
                        (sid, heading, body, str(directory), ts * 1000))
             db.execute("INSERT INTO history.thread_turns VALUES (?,?,?,?)",
                        (sid, state, ts - 10, None if state == "running" else ts))
             append(db, sid, "userMessage", heading, ts * 1000 - 1000)
             append(db, sid, "plan" if sid == "plan" else "agentMessage", body, ts * 1000)
+        if gestures:
+            db.execute("UPDATE threads SET archived=1, archived_at=? WHERE id='previous'", (now - 86400,))
 
     if home.name == "home":
         # Simulate a desktop-only AGV gate with a pending read in the transcript.
+        if gestures:
+            cwd = library
         agv = home / ".gemini/antigravity"
         logs = agv / "brain/desktop/.system_generated/logs"
         logs.mkdir(parents=True)
@@ -91,6 +110,33 @@ def seed(home):
         call = dict(name="read_file", arguments={"Path": str(cwd / "report.txt")})
         step = dict(type="PLANNER_RESPONSE", step_index=1, created_at=stamp, tool_calls=[call])
         (logs / "transcript.jsonl").write_text(json.dumps(step) + "\n")
+
+
+def gesture_snapshot(home):
+    uri = (home / ".codex/state_5.sqlite").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        return {sid: (cwd, archived, stamp) for sid, cwd, archived, stamp in
+                db.execute("SELECT id, cwd, archived, archived_at FROM threads")}
+
+
+def verify_gestures(root, home, moved):
+    """Acknowledge each state only after the native SQLite store matches it exactly."""
+    if (root / "gesture.restored").exists():
+        return
+    current = gesture_snapshot(home)
+    if current == moved:
+        if (root / "gesture.archived").exists():
+            (root / "gesture.restored").touch()
+        elif not (root / "gesture.moved").exists():
+            (root / "gesture.moved").touch()
+    elif (root / "gesture.moved").exists() and not (root / "gesture.archived").exists():
+        archived = moved.copy()
+        for sid in ("result", "library", "older"):
+            if sid not in current or not current[sid][2]:
+                return
+            archived[sid] = (moved[sid][0], 1, current[sid][2])
+        if current == archived:
+            (root / "gesture.archived").touch()
 
 
 def finish(home, sid, prompt=None, failed=False):
@@ -181,15 +227,24 @@ def serve(root, data):
     (data / "qa").touch()
     try:
         move = os.environ.get("MOONSHOT_QA_MOVE") == "1"
+        gestures = os.environ.get("MOONSHOT_QA_GESTURES") == "1"
+        if gestures and not move:
+            sys.exit("MOONSHOT_QA_GESTURES=1 requires MOONSHOT_QA_MOVE=1")
         for key in (["home"] if move else HOSTS):
             live[key] = launch(data / key)
             write_invite(data / key, root / f"{key}.invite", live[key])
-        if move:
+        if gestures:
+            moved = gesture_snapshot(data / "home")
+            moved["result"] = moved["library"]
+            (root / "gesture.ready").touch()
+        elif move:
             (root / "move.ready").touch()
         (root / "ready").touch()
         names = "home" if move else "home, office and server"
         print(f"Ready on loopback. Pair {names} within 10 minutes.", flush=True)
         while live and not (root / "stop").exists():
+            if gestures:
+                verify_gestures(root, data / "home", moved)
             for key in list(live):
                 if (root / f"{key}.stop").exists():
                     stop(live.pop(key))
@@ -207,6 +262,7 @@ def serve(root, data):
     finally:
         (root / "ready").unlink(missing_ok=True)
         (root / "move.ready").unlink(missing_ok=True)
+        (root / "gesture.ready").unlink(missing_ok=True)
         for process in live.values():
             stop(process)
         for key in HOSTS:

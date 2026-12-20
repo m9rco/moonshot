@@ -33,6 +33,7 @@ final class AppStore: ObservableObject {
     @Published var connectionStatusDetail: String?
     @Published var hostOverview: HostOverview?
     @Published var workspaces: [String] = []
+    let workspaceActions = WorkspaceActions()
     @Published var sessions: [AgentSession] = [] {
         didSet { if oldValue != sessions { onStateChange?() } }
     }
@@ -44,6 +45,8 @@ final class AppStore: ObservableObject {
     private(set) var hostBinding: UUID?
     private var retired = false
     private var listRevision = 0
+    private var archiveRevision = 0
+    private var applyingWorkspaceArchive = false
     private var polling = false
     var isMonitored = false
     var conversationOwner: UUID?
@@ -397,6 +400,7 @@ final class AppStore: ObservableObject {
                     self.connectionStatusDetail = "Syncing \(route.label) session…"
                     // Pipeline ping + info + sessions + workspaces concurrently (FIFO AEAD write queue guarantees nonce order).
                     let maxAge = self.effectiveMaxAgeDays
+                    let revision = self.listRevision
                     async let pingTask = client.pingLatencyMs(timeoutSeconds: 6.0)
                     async let infoTask = client.hostInfo()
                     async let sessionsTask = client.listSessions(limit: 80, maxAgeDays: maxAge)
@@ -430,7 +434,9 @@ final class AppStore: ObservableObject {
 
                     let loadedSessions = try await sessionsTask
                     guard self.client === client, !Task.isCancelled else { return }
-                    self.recordList(loadedSessions, hostID: latestHost.id)
+                    if self.listRevision == revision {
+                        self.recordList(loadedSessions, hostID: latestHost.id)
+                    }
                     let workspaces = (try? await workspacesTask) ?? []
                     guard self.client === client, !Task.isCancelled else { return }
                     self.workspaces = workspaces
@@ -580,10 +586,11 @@ final class AppStore: ObservableObject {
     func updateSessionList(archived: Bool, fetch: (AgentClient) async throws -> [AgentSession]) async {
         guard connectionState.isConnected, let hostID = activeHost?.id else { return }
         let client = self.client
-        if !archived { listRevision += 1 }
-        let revision = listRevision
+        if archived { archiveRevision += 1 } else { listRevision += 1 }
+        let revision = archived ? archiveRevision : listRevision
         func stillCurrent() -> Bool {
-            self.client === client && activeHost?.id == hostID && (archived || revision == listRevision)
+            self.client === client && activeHost?.id == hostID
+                && revision == (archived ? archiveRevision : listRevision)
         }
         if archived { isLoadingArchived = true }
         defer { if archived, stillCurrent() { isLoadingArchived = false } }
@@ -637,6 +644,97 @@ final class AppStore: ObservableObject {
         cachedSessionsByHost[hostID] = sessions
         if !workspaces.contains(result.cwd) { workspaces.insert(result.cwd, at: 0) }
         onListSync?()
+    }
+
+    // MARK: - Workspace archive
+
+    private func canArchiveWorkspace(on hostID: UUID) -> Bool {
+        hostBinding == hostID && activeHost?.id == hostID && !retired
+            && connectionState.isConnected && isNetworkAvailable
+    }
+
+    func previewWorkspaceArchive(cwd: String, on hostID: UUID) async throws -> WorkspaceArchivePreview {
+        let client = self.client
+        guard canArchiveWorkspace(on: hostID) else { throw TaskReviewError.offline }
+        guard !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AgentClientError.rpcError("未指定工作目录，无法整组归档。")
+        }
+        let preview = try await client.previewWorkspaceArchive(cwd: cwd)
+        try Task.checkCancellation()
+        guard self.client === client, canArchiveWorkspace(on: hostID), preview.matches(cwd) else {
+            throw AgentClientError.rpcError("无法核对工作目录或会话，请刷新后重试。")
+        }
+        return preview
+    }
+
+    func applyWorkspaceArchive(cwd: String, targets: [WorkspaceArchiveTarget],
+                               archived: Bool, on hostID: UUID) async -> WorkspaceArchiveResult {
+        let client = self.client
+        return await performWorkspaceArchive(cwd: cwd, targets: targets, archived: archived, on: hostID) { batch in
+            try await client.applyWorkspaceArchive(cwd: cwd, targets: batch, archived: archived)
+        }
+    }
+
+    /// Only server-confirmed changes can be undone. A lost response does not tell
+    /// us whether the host wrote the current batch, so stop and never replay it.
+    func performWorkspaceArchive(cwd: String, targets: [WorkspaceArchiveTarget], archived: Bool, on hostID: UUID,
+                                 request: ([WorkspaceArchiveTarget]) async throws -> WorkspaceArchiveReceipt)
+        async -> WorkspaceArchiveResult {
+        guard !applyingWorkspaceArchive, !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              WorkspaceArchiveTarget.valid(targets) else {
+            return WorkspaceArchiveResult(changed: [], skipped: 0, failed: targets.count, uncertain: 0)
+        }
+        applyingWorkspaceArchive = true
+        defer { applyingWorkspaceArchive = false }
+        let client = self.client
+        var confirmed = [WorkspaceArchiveTarget]()
+        var skipped = 0, failed = 0
+        var remaining = targets[...]
+        while !remaining.isEmpty {
+            guard !Task.isCancelled, self.client === client, canArchiveWorkspace(on: hostID) else { break }
+            let batch = Array(remaining.prefix(16))
+            guard let reply = try? await request(batch),
+                  self.client === client, canArchiveWorkspace(on: hostID),
+                  reply.matches(cwd: cwd, archived: archived, batch: batch) else { break }
+            confirmed.append(contentsOf: reply.changed)
+            skipped += reply.skipped
+            failed += reply.failed
+            remaining = remaining.dropFirst(batch.count)
+            if !reply.changed.isEmpty { reconcileWorkspaceArchive(reply, hostID: hostID) }
+        }
+        return WorkspaceArchiveResult(changed: confirmed, skipped: skipped, failed: failed, uncertain: remaining.count)
+    }
+
+    private func reconcileWorkspaceArchive(_ reply: WorkspaceArchiveReceipt, hostID: UUID) {
+        // Discard both kinds of in-flight list reads, without announcing a fresh
+        // host snapshot or generating completion notifications for moved rows.
+        listRevision += 1
+        archiveRevision += 1
+        isLoadingArchived = false
+        let keys = Set(reply.changed)
+        func matches(_ row: AgentSession) -> Bool {
+            row.cwd.utf8.elementsEqual(reply.cwd.utf8)
+                && keys.contains(WorkspaceArchiveTarget(agent: row.agent, sessionID: row.id))
+        }
+        let from = reply.archived ? sessions : archivedSessions
+        let to = reply.archived ? archivedSessions : sessions
+        var seen = Set(to.map(\.sessionListID))
+        let moved = from.filter { matches($0) && seen.insert($0.sessionListID).inserted }.map { row in
+            var updated = row
+            updated.archived = reply.archived
+            return updated
+        }
+        let destination = (to + moved).sorted { $0.updatedAtMs > $1.updatedAtMs }
+        if reply.archived {
+            sessions.removeAll { matches($0) }
+            archivedSessions = destination
+        } else {
+            archivedSessions.removeAll { matches($0) }
+            sessions = destination
+        }
+        if let current = activeSession, matches(current) { activeSession?.archived = reply.archived }
+        if let recent = recentlyArchivedSession, matches(recent) { recentlyArchivedSession = nil }
+        cachedSessionsByHost[hostID] = sessions
     }
 
     @discardableResult
@@ -1005,8 +1103,14 @@ final class AppStore: ObservableObject {
         self.client === client && activeSession?.agent == session.agent && activeSession?.id == session.id
     }
 
-    private func applyDetail(_ detail: SessionDetail) {
-        activeSession = detail.session
+    private func applyDetail(_ detail: SessionDetail, requested session: AgentSession) {
+        // Preserve changes confirmed while the transcript was in flight.
+        var updated = detail.session
+        if let active = activeSession, active.sessionListID == updated.sessionListID {
+            if active.cwd != session.cwd { updated.cwd = active.cwd }
+            if active.archived != session.archived { updated.archived = active.archived }
+        }
+        activeSession = updated
         entries = detail.entries
         cachedEntriesBySession[modelKey(for: detail.session)] = detail.entries
         applyQueuedPrompts(detail.queuedPrompts)
@@ -1025,7 +1129,7 @@ final class AppStore: ObservableObject {
             agent: session.agent, sessionId: session.id, limit: loadedEntryLimit, subscribe: true
         )
         guard isViewing(session, on: client) else { return }
-        if let detail { applyDetail(detail) }
+        if let detail { applyDetail(detail, requested: session) }
         if detail?.subscribed != true {
             try? await client.subscribe(agent: session.agent, sessionId: session.id)
             guard isViewing(session, on: client) else { return }
@@ -1091,7 +1195,7 @@ final class AppStore: ObservableObject {
                 subscribe: true
             )
             guard isViewing(session, on: client) else { return }
-            applyDetail(detail)
+            applyDetail(detail, requested: session)
             if !detail.subscribed {
                 try? await client.subscribe(agent: session.agent, sessionId: session.id)
                 guard isViewing(session, on: client) else { return }
@@ -1127,7 +1231,7 @@ final class AppStore: ObservableObject {
             // Guard against switching sessions while the request was in flight.
             guard isViewing(session, on: client) else { return }
             loadedEntryLimit = nextLimit
-            applyDetail(detail)
+            applyDetail(detail, requested: session)
             if detail.entries.count <= oldCount { hasReachedHistoryStart = true }
             Haptics.selection()
         } catch {
@@ -1174,7 +1278,7 @@ final class AppStore: ObservableObject {
                 subscribe: false
             )
             guard isViewing(session, on: client) else { return }
-            applyDetail(detail)
+            applyDetail(detail, requested: session)
             Haptics.selection()
         } catch {
             guard isViewing(session, on: client) else { return }

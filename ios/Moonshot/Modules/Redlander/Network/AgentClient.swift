@@ -714,6 +714,24 @@ actor AgentClient {
         }
     }
 
+    func previewWorkspaceArchive(cwd: String) async throws -> WorkspaceArchivePreview {
+        do {
+            return try await callDecoded(method: "workspace.archive_preview",
+                                         params: ["cwd": cwd], timeoutSeconds: 60)
+        } catch AgentClientError.rpcError(let message) where message.contains("unknown RPC method") {
+            throw AgentClientError.rpcError("这台主机尚不支持整组归档，请更新 redlander-agent 后重试。")
+        }
+    }
+
+    func applyWorkspaceArchive(cwd: String, targets: [WorkspaceArchiveTarget],
+                               archived: Bool) async throws -> WorkspaceArchiveReceipt {
+        try await callDecoded(method: "workspace.set_archived", params: [
+            "cwd": cwd,
+            "archived": archived,
+            "targets": targets.map { ["agent": $0.agent.rawValue, "session_id": $0.sessionID] }
+        ], timeoutSeconds: 60)
+    }
+
     func setSessionArchived(agent: AgentKind, sessionId: String, archived: Bool) async throws -> Bool {
         struct Resp: Decodable { let archived: Bool }
         let resp: Resp = try await callDecoded(

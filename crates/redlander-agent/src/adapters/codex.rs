@@ -518,8 +518,61 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
     Ok(out)
 }
 
+fn workspace_rows(conn: &Connection, cwd: &str, only: Option<&str>) -> Result<Vec<AgentSession>> {
+    let mut stmt = conn.prepare(
+        r#"SELECT id, archived, COALESCE(updated_at_ms, updated_at * 1000, 0)
+           FROM threads WHERE cwd = ?1 COLLATE BINARY AND (?2 IS NULL OR id = ?2 COLLATE BINARY)
+           AND source NOT LIKE '{"subagent":%' AND (archived = 0 OR ?2 IS NOT NULL)"#,
+    )?;
+    let rows = stmt.query_map(rusqlite::params![cwd, only], |row| {
+        let id: String = row.get(0)?;
+        let mut session = empty_session(&id);
+        session.archived = row.get(1)?;
+        session.updated_at_ms = row.get(2)?;
+        Ok(session)
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+pub(super) fn workspace_members(
+    cwd: &str,
+    only: Option<&str>,
+) -> Result<Vec<super::workspace_archive::Member>> {
+    let home = codex_home()?;
+    let state = home.join("state_5.sqlite");
+    if !state.is_file() {
+        // Index-only records have no workspace.
+        return Ok(Vec::new());
+    }
+    let mut sessions = workspace_rows(&open_ro(&state)?, cwd, only)?;
+    if sessions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let history = home.join("thread_history_1.sqlite");
+    if history.is_file() {
+        enrich_history_for_archive(&open_ro(&history)?, &mut sessions)?;
+    }
+    let counts = load_native_queue_counts(&home);
+    Ok(sessions
+        .into_iter()
+        .map(|s| {
+            let busy = matches!(
+                s.status,
+                SessionStatus::Running | SessionStatus::WaitingInput
+            ) || counts.contains_key(&s.id)
+                || !super::workspace_archive::valid_id(&s.id)
+                || has_active_writer_lock(&s.id);
+            super::workspace_archive::Member::new(AgentKind::Codex, s.id, s.archived, busy)
+        })
+        .collect())
+}
+
 /// Archive or restore a Codex thread directly in `~/.codex/state_5.sqlite`.
 pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
+    set_archived_in(session_id, archived, None)
+}
+
+pub(super) fn set_archived_in(session_id: &str, archived: bool, cwd: Option<&str>) -> Result<bool> {
     let home = codex_home()?;
     let state_db = home.join("state_5.sqlite");
     if !state_db.exists() {
@@ -531,12 +584,45 @@ pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
     )
     .with_context(|| format!("failed to open Codex state DB {}", state_db.display()))?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(2000));
+    if cwd.is_some() {
+        if has_active_writer_lock(session_id) {
+            return Ok(false);
+        }
+        let queue = home.join("queue_1.sqlite");
+        if queue.is_file()
+            && open_ro(&queue)?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM queued_items WHERE thread_id = ?1)",
+                [session_id],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
+    }
+    write_archive(&conn, session_id, archived, cwd)
+}
+
+fn write_archive(
+    conn: &Connection,
+    session_id: &str,
+    archived: bool,
+    cwd: Option<&str>,
+) -> Result<bool> {
     let archived_int: i64 = if archived { 1 } else { 0 };
     let archived_at: Option<i64> = if archived {
         Some(chrono::Utc::now().timestamp())
     } else {
         None
     };
+    if let Some(cwd) = cwd {
+        return Ok(conn.execute(
+            r#"UPDATE threads SET archived = ?1, archived_at = ?2
+               WHERE id = ?3 COLLATE BINARY AND cwd = ?4 COLLATE BINARY AND archived != ?1
+               AND source NOT LIKE '{"subagent":%'
+               AND (SELECT COUNT(*) FROM threads WHERE id = ?3 COLLATE BINARY) = 1"#,
+            rusqlite::params![archived_int, archived_at, session_id, cwd],
+        )? == 1);
+    }
     let updated = conn.execute(
         "UPDATE threads SET archived = ?1, archived_at = ?2 WHERE id = ?3",
         rusqlite::params![archived_int, archived_at, session_id],
@@ -579,36 +665,52 @@ fn update_workspace(
 
 // Only the newest turn is authoritative. Older unfinished turns can remain
 // after a crash, even when the latest turn has completed or failed.
-fn refresh_turn_status(conn: &Connection, sessions: &mut [AgentSession]) {
-    let Ok(mut stmt) = conn.prepare(
+fn refresh_turn_status(
+    conn: &Connection,
+    sessions: &mut [AgentSession],
+    for_archive: bool,
+) -> Result<()> {
+    let mut stmt = conn.prepare(
         "SELECT status, COALESCE(started_at, 0), completed_at IS NULL
          FROM thread_turns WHERE thread_id = ?1 ORDER BY started_at DESC LIMIT 1",
-    ) else {
-        return;
-    };
+    )?;
     let now = chrono::Utc::now().timestamp_millis();
     for session in sessions {
-        if let Ok((status, started_s, unfinished)) = stmt.query_row([&session.id], |row| {
+        let turn = stmt.query_row([&session.id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
                 row.get::<_, bool>(2)?,
             ))
-        }) {
-            let start = started_s.saturating_mul(1000);
-            session.status = match status.to_ascii_lowercase().as_str() {
-                "failed" | "error" => SessionStatus::Error,
-                "running" | "in_progress" | "inprogress"
-                    if unfinished
-                        && now.saturating_sub(start) < 1_800_000
-                        && now.saturating_sub(session.updated_at_ms.max(start)) < 600_000 =>
-                {
-                    SessionStatus::Running
-                }
-                _ => SessionStatus::Idle,
-            };
+        });
+        match turn {
+            Ok((status, started_s, unfinished)) => {
+                let start = started_s.saturating_mul(1000);
+                session.status = match status.to_ascii_lowercase().as_str() {
+                    "failed" | "error" => SessionStatus::Error,
+                    "running" | "in_progress" | "inprogress"
+                        if unfinished
+                            && (for_archive
+                                || (now.saturating_sub(start) < 1_800_000
+                                    && now.saturating_sub(session.updated_at_ms.max(start))
+                                        < 600_000)) =>
+                    {
+                        SessionStatus::Running
+                    }
+                    "waiting_input" | "waitinginput" | "waiting_for_input" | "pending_approval"
+                        if for_archive && unfinished =>
+                    {
+                        SessionStatus::WaitingInput
+                    }
+                    _ => SessionStatus::Idle,
+                };
+            }
+            Err(rusqlite::Error::QueryReturnedNoRows) => (),
+            Err(e) if for_archive => return Err(e.into()),
+            Err(_) => (),
         }
     }
+    Ok(())
 }
 
 // Keep list previews and full transcripts on the same visible item types.
@@ -623,36 +725,58 @@ const DISPLAY_TYPES: &str = "item_type IN (
 // Look at a short tail rather than opening every transcript. Some Codex versions
 // write empty reasoning after the final message. Never scan past a user reply.
 fn enrich_history(conn: &Connection, sessions: &mut [AgentSession]) {
-    refresh_turn_status(conn, sessions);
-    let Ok(mut stmt) = conn.prepare(&format!(
+    let _ = refresh_turn_status(conn, sessions, false);
+    let _ = enrich_previews(conn, sessions, false);
+}
+
+// The display's stale-run timeout must not opt a live, long-running task into a bulk edit.
+fn enrich_history_for_archive(conn: &Connection, sessions: &mut [AgentSession]) -> Result<()> {
+    refresh_turn_status(conn, sessions, true)?;
+    enrich_previews(conn, sessions, true)
+}
+
+fn enrich_previews(
+    conn: &Connection,
+    sessions: &mut [AgentSession],
+    for_archive: bool,
+) -> Result<()> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT item_id, item_type, created_at_ms,
                 CASE WHEN item_type IN ('', 'agentMessage', 'agent_message', 'plan', 'reasoning')
                      THEN item_json END
          FROM thread_items WHERE thread_id = ?1 AND {DISPLAY_TYPES}
          ORDER BY rollout_ordinal DESC LIMIT 8",
-    )) else {
-        return;
-    };
+    ))?;
     for session in sessions {
         if session.status == SessionStatus::Running {
-            session.live_focus = fetch_latest_thread_action(conn, &session.id);
+            if !for_archive {
+                session.live_focus = fetch_latest_thread_action(conn, &session.id);
+            }
             continue;
         }
         if session.status != SessionStatus::Idle {
             continue;
         }
-        let Ok(rows) = stmt.query_map([&session.id], |row| {
+        let rows = stmt.query_map([&session.id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, Option<String>>(3)?,
             ))
-        }) else {
-            continue;
+        });
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(e) if for_archive => return Err(e.into()),
+            Err(_) => continue,
         };
         for row in rows {
-            let Ok((id, ty, ts, Some(payload))) = row else {
+            let (id, ty, ts, payload) = match row {
+                Ok(r) => r,
+                Err(e) if for_archive => return Err(e.into()),
+                Err(_) => break,
+            };
+            let Some(payload) = payload else {
                 break;
             };
             let Some(entry) = parse_codex_item(&session.id, &id, &ty, &payload, ts) else {
@@ -670,6 +794,7 @@ fn enrich_history(conn: &Connection, sessions: &mut [AgentSession]) {
             break;
         }
     }
+    Ok(())
 }
 
 fn list_sessions_from_index(path: &Path, limit: usize) -> Result<Vec<AgentSession>> {
@@ -1319,9 +1444,8 @@ fn get_session_meta(home: &Path, session_id: &str) -> Option<AgentSession> {
     .ok()
 }
 
-pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
-    let home = codex_home()?;
-    let mut session = get_session_meta(&home, session_id).unwrap_or(AgentSession {
+fn empty_session(session_id: &str) -> AgentSession {
+    AgentSession {
         id: session_id.to_owned(),
         agent: AgentKind::Codex,
         title: session_id.to_owned(),
@@ -1331,13 +1455,21 @@ pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
         model: None,
         updated_at_ms: 0,
         message_count: 0,
-        controllable: resolve_binary("codex").is_some(),
+        controllable: false,
         control_hint: None,
         context_usage: None,
         source: Some("codex".into()),
         queued_count: 0,
         archived: false,
         live_focus: None,
+    }
+}
+
+pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
+    let home = codex_home()?;
+    let mut session = get_session_meta(&home, session_id).unwrap_or_else(|| AgentSession {
+        controllable: resolve_binary("codex").is_some(),
+        ..empty_session(session_id)
     });
 
     let history_db = home.join("thread_history_1.sqlite");
@@ -1346,7 +1478,7 @@ pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
     if history_db.exists()
         && let Ok(conn) = open_ro(&history_db)
     {
-        refresh_turn_status(&conn, std::slice::from_mut(&mut session));
+        let _ = refresh_turn_status(&conn, std::slice::from_mut(&mut session), false);
         // Over-fetch displayable item types so empty reasoning items never shrink the page
         // below `limit` and falsely hide the "Load Earlier Messages" control.
         let raw_cap = limit.saturating_mul(2).saturating_add(50);
@@ -2538,6 +2670,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workspace_archive_covers_old_records_and_only_changes_confirmed_rows() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            r#"
+            CREATE TABLE threads(id TEXT, cwd TEXT COLLATE NOCASE, archived INTEGER DEFAULT 0,
+                archived_at INTEGER, updated_at_ms INTEGER, updated_at INTEGER DEFAULT 1,
+                source TEXT DEFAULT 'cli');
+            WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<235)
+            INSERT INTO threads(id, cwd) SELECT 'old-' || i, '/repo' FROM ids;
+            INSERT INTO threads(id,cwd,archived,source) VALUES
+                ('prefix','/repo-more',0,'cli'), ('child','/repo/nested',0,'cli'),
+                ('case','/Repo',0,'cli'), ('prior','/repo',1,'cli'),
+                ('sub','/repo',0,'{"subagent":{}}');
+        "#,
+        )?;
+        let rows = workspace_rows(&db, "/repo", None)?;
+        assert_eq!(rows.len(), 235);
+        assert!(rows.iter().all(|s| s.id.starts_with("old-") && !s.archived));
+        let cwd = Some("/repo");
+        for id in ["prefix", "child", "case", "prior", "sub", "missing"] {
+            assert!(!write_archive(&db, id, true, cwd)?);
+        }
+        db.execute("UPDATE threads SET cwd='/new' WHERE id='old-1'", [])?;
+        assert!(!write_archive(&db, "old-1", true, cwd)?);
+        assert!(write_archive(&db, "old-2", true, cwd)?);
+        assert!(!write_archive(&db, "old-2", true, cwd)?);
+        assert!(workspace_rows(&db, "/repo", Some("old-2"))?[0].archived);
+        assert!(write_archive(&db, "old-2", false, cwd)?);
+        assert!(!write_archive(&db, "old-2", false, cwd)?);
+        assert!(workspace_rows(&db, "/repo", Some("prior"))?[0].archived);
+        assert_eq!(
+            db.query_row(
+                "SELECT updated_at FROM threads WHERE id='old-2'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
     fn move_workspace_checks_identity_and_preserves_codex_history() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
@@ -2608,6 +2782,15 @@ mod tests {
         assert_eq!(sessions[4].status, SessionStatus::Idle);
         assert_eq!(sessions[5].status, SessionStatus::Idle);
         assert_eq!(sessions[5].preview, "Final result");
+        db.execute(
+            "UPDATE thread_turns SET started_at=1 WHERE thread_id='working'",
+            [],
+        )
+        .unwrap();
+        enrich_history_for_archive(&db, &mut sessions).unwrap();
+        assert_eq!(sessions[0].status, SessionStatus::Error);
+        assert_eq!(sessions[1].status, SessionStatus::Running);
+        assert_eq!(sessions[2].status, SessionStatus::WaitingInput);
     }
 
     #[test]

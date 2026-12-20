@@ -5,6 +5,7 @@ pub mod codebuddy;
 pub mod codex;
 mod reply;
 mod workspace;
+mod workspace_archive;
 
 use crate::config::{config_root, current_user, default_host_name, home_dir, std_command};
 use anyhow::{Context, Result, bail};
@@ -1952,30 +1953,40 @@ fn local_archived_path() -> Result<PathBuf> {
 }
 
 fn load_local_archived_set() -> HashSet<String> {
-    let Ok(path) = local_archived_path() else {
-        return HashSet::new();
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return HashSet::new();
-    };
-    serde_json::from_slice::<HashSet<String>>(&bytes).unwrap_or_default()
+    read_local_archived_set().unwrap_or_default()
 }
 
-fn update_local_archived_set(agent: AgentKind, session_id: &str, archived: bool) -> Result<()> {
+fn read_local_archived_set() -> Result<HashSet<String>> {
+    match std::fs::read(local_archived_path()?) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn update_local_archived_set(agent: AgentKind, session_id: &str, archived: bool) -> Result<bool> {
+    // Separate session gates can be writing the same fallback file concurrently.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writer = WRITER.lock().unwrap_or_else(|e| e.into_inner());
     let path = local_archived_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut set = load_local_archived_set();
+    let mut set = read_local_archived_set()?;
     let key = archive_store_key(agent, session_id);
-    if archived {
-        set.insert(key);
+    let changed = if archived {
+        set.insert(key)
     } else {
-        set.remove(&key);
+        set.remove(&key)
+    };
+    if !changed {
+        return Ok(false);
     }
     let json = serde_json::to_vec_pretty(&set)?;
-    std::fs::write(&path, json)?;
-    Ok(())
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(tmp, path)?;
+    Ok(true)
 }
 
 // MARK: - Secure Remote Host File Reader (`file.read`)

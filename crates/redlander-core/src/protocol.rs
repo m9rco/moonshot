@@ -371,7 +371,7 @@ fn default_entry_limit() -> usize {
     120
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct SessionTargetParams {
     pub agent: AgentKind,
     pub session_id: String,
@@ -439,6 +439,38 @@ pub struct SessionMoveParams {
     pub session_id: String,
     pub expected_cwd: String,
     pub destination: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceArchivePreviewParams {
+    pub cwd: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceArchivePreview {
+    pub cwd: String,
+    pub targets: Vec<SessionTargetParams>,
+    pub skipped: usize,
+}
+
+/// Clients send only targets from the confirmed preview, or from a successful
+/// response when undoing. Never re-expand a folder at write time.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceArchiveParams {
+    pub cwd: String,
+    pub archived: bool,
+    pub targets: Vec<SessionTargetParams>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceArchiveResult {
+    pub cwd: String,
+    pub archived: bool,
+    pub changed: Vec<SessionTargetParams>,
+    pub skipped: usize,
+    pub failed: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

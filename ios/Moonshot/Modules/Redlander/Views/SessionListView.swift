@@ -54,6 +54,7 @@ struct SessionListView: View {
                 .background(.regularMaterial)
             }
         }
+        .modifier(WorkspaceControls(store))
         .navigationTitle(host.name)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "搜索会话、模型或路径")
@@ -364,6 +365,9 @@ struct SessionListView: View {
                     connected: connected,
                     onRestore: session.archived && connected ? { setArchived(false, for: session) } : nil
                 )
+                .contentShape(Rectangle())
+                .modifier(WorkspaceDrag(session: session, hostID: host.id,
+                                        enabled: connected && groupByWorkspace && scope != .archived))
             }
             .listRowInsets(EdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 12))
             .accessibilityIdentifier("ai.session." + session.sessionListID)

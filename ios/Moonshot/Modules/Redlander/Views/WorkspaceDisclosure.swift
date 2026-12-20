@@ -26,17 +26,21 @@ struct WorkspaceDisclosure: DynamicProperty {
 }
 
 struct WorkspaceSessionSection<Rows: View>: View {
-    enum Location { case list, drawer }
-
     private let group: SessionListSnapshot.WorkspaceGroup
     private let searching: Bool
-    private let location: Location
+    private let location: WorkspaceLocation
     private let rows: () -> Rows
+    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var actions: WorkspaceActions
+    private let hostID: UUID
+    @Environment(\.drawerWorkspaceFrames) private var workspaceFrames
+    @State private var targeted = false
     private var disclosure: WorkspaceDisclosure
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(_ group: SessionListSnapshot.WorkspaceGroup, hostID: UUID, searching: Bool,
-         location: Location, @ViewBuilder rows: @escaping () -> Rows) {
+         location: WorkspaceLocation, @ViewBuilder rows: @escaping () -> Rows) {
+        self.hostID = hostID
         self.group = group
         self.searching = searching
         self.location = location
@@ -46,37 +50,81 @@ struct WorkspaceSessionSection<Rows: View>: View {
 
     var body: some View {
         let expanded = disclosure.isExpanded(searching: searching)
+        // A real list row supports native swipe actions even when the group is collapsed.
         Section {
-            if expanded { rows() }
-        } header: {
-            Button {
-                Haptics.selection()
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { disclosure.toggle() }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: expanded ? "folder" : "folder.fill")
-                    Text(group.label).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text(group.sessions.count.formatted()).monospacedDigit().foregroundStyle(Color(uiColor: .secondaryLabel))
-                    if !searching {
-                        Image(systemName: expanded ? "chevron.down" : "chevron.forward")
-                            .font(.caption2.weight(.semibold)).frame(width: 12)
+            header(expanded: expanded)
+                .listRowInsets(EdgeInsets(top: 0, leading: location == .drawer ? 10 : 16,
+                                         bottom: 0, trailing: location == .drawer ? 10 : 16))
+                .listRowSeparator(.hidden)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if enabled {
+                        Button { actions.prepare(group.id, store: store, from: location) } label: {
+                            Label("归档目录", systemImage: "archivebox")
+                        }
+                        .tint(.orange)
+                        .accessibilityIdentifier("workspace.archive")
                     }
                 }
-                .font(location == .drawer ? .caption.weight(.medium) : .footnote.weight(.medium))
-                .foregroundStyle(Color(uiColor: .label).opacity(0.78))
-                .padding(.horizontal, location == .drawer ? 10 : 0)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(searching)
-            .textCase(nil)
-            .privacySensitive()
-            .accessibilityLabel(group.id.isEmpty ? group.label : group.id)
-            .accessibilityValue("\(expanded ? "已展开" : "已折叠")，\(group.sessions.count) 个会话")
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier(location == .drawer ? "sessions.drawer.workspace" : "ai.sessions.workspace")
+            if expanded { rows() }
         }
+    }
+
+    private var enabled: Bool {
+        !group.id.isEmpty && store.activeHost?.id == hostID && store.connectionState.isConnected
+            && store.isNetworkAvailable && !actions.busy
+    }
+
+    private func header(expanded: Bool) -> some View {
+        Button {
+            guard !searching else { return }
+            Haptics.selection()
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { disclosure.toggle() }
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: targeted ? "folder.badge.plus" : expanded ? "folder" : "folder.fill")
+                Text(group.label).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if targeted {
+                    Text("移到这里").font(.caption.weight(.semibold))
+                } else {
+                    Text(group.sessions.count.formatted()).monospacedDigit().foregroundStyle(Color(uiColor: .secondaryLabel))
+                }
+                if !searching {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                        .font(.caption2.weight(.semibold)).frame(width: 12)
+                }
+            }
+            .font(location == .drawer ? .caption.weight(.medium) : .footnote.weight(.medium))
+            .foregroundStyle(targeted ? Color.indigo : Color(uiColor: .label).opacity(0.78))
+            .padding(.horizontal, location == .drawer ? 10 : 0)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.indigo.opacity(targeted ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+            .overlay {
+                WorkspaceDrop(enabled: enabled, targeted: $targeted) { ticket in
+                    guard enabled, let session = ticket.resolve(
+                        in: store.sessions, hostID: hostID, scope: actions.dragScope, destination: group.id
+                    ) else { return }
+                    actions.move(session, to: group.id, store: store)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .background {
+            if location == .drawer {
+                Color.clear
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        workspaceFrames?.headings[group.id] = frame
+                    }
+                    .onDisappear { workspaceFrames?.headings[group.id] = nil }
+            }
+        }
+        .textCase(nil)
+        .privacySensitive()
+        .accessibilityLabel(group.id.isEmpty ? group.label : group.id)
+        .accessibilityValue("\(expanded ? "已展开" : "已折叠")，\(group.sessions.count) 个会话")
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier(location == .drawer ? "sessions.drawer.workspace" : "ai.sessions.workspace")
+        .accessibilityHint(enabled ? "将会话拖到这里迁移，左滑可归档目录" : "")
     }
 }

@@ -386,6 +386,35 @@ pub fn detect() -> AgentRuntimeInfo {
     }
 }
 
+fn parse_active_sessions(bytes: &[u8]) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for item in serde_json::from_slice::<Vec<Value>>(bytes)? {
+        for key in ["sessionId", "session_id", "id"] {
+            if let Some(id) = item.get(key).and_then(Value::as_str) {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// Refresh once per write batch. The nonblocking list cache may be empty or stale.
+pub(super) async fn archive_active_sessions() -> Result<HashSet<String>> {
+    let Some(bin) = resolve_binary("codebuddy") else {
+        return Ok(HashSet::new());
+    };
+    let mut command = tokio_command(&bin);
+    command
+        .args(["ps", "--json"])
+        .env("PATH", augmented_path())
+        .env("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(4), command.output()).await??;
+    anyhow::ensure!(out.status.success(), "无法检查 CodeBuddy 运行状态");
+    parse_active_sessions(&out.stdout)
+}
+
 /// Non-blocking cached `codebuddy ps --json` lookup.
 /// Spawning the Node.js CLI takes ~1.2s, so we refresh asynchronously in a background thread
 /// at most every 20 seconds and return the cached set immediately (<0.01ms).
@@ -408,25 +437,18 @@ fn active_ps_session_ids() -> HashSet<String> {
             .is_ok()
     {
         std::thread::spawn(move || {
-            let mut ids = HashSet::new();
-            if let Some(bin) = resolve_binary("codebuddy")
+            let ids = if let Some(bin) = resolve_binary("codebuddy")
                 && let Ok(out) = std_command(&bin)
                     .args(["ps", "--json"])
                     .env("PATH", augmented_path())
                     .env("CODEBUDDY_SKIP_GIT_BASH_CHECK", "1")
                     .output()
                 && out.status.success()
-                && let Ok(v) = serde_json::from_slice::<Value>(&out.stdout)
-                && let Some(arr) = v.as_array()
             {
-                for item in arr {
-                    for k in ["sessionId", "session_id", "id"] {
-                        if let Some(id) = item.get(k).and_then(|x| x.as_str()) {
-                            ids.insert(id.to_owned());
-                        }
-                    }
-                }
-            }
+                parse_active_sessions(&out.stdout).unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
             if let Ok(mut guard) = lock.lock() {
                 *guard = (Some(Instant::now()), ids);
             }
@@ -945,6 +967,34 @@ fn extract_cb_content(v: &Value) -> String {
 
 #[cfg(test)]
 #[test]
+fn workspace_archive_workbuddy_skips_changed_and_ambiguous_rows() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT, cwd TEXT, status TEXT, deleted_at INTEGER);
+         INSERT INTO sessions VALUES
+             ('one','/repo','idle',NULL), ('another','/repo/sub','idle',0),
+             ('prior','/repo','idle',123), ('busy','/repo','working',NULL),
+             ('clash','/repo','idle',0), ('clash','/other','idle',0);",
+    )?;
+    let cwd = Some("/repo");
+    let all = workspace_rows(&db, None)?;
+    assert!(all["prior"].archived);
+    assert_eq!(all["busy"].status, SessionStatus::Running);
+    assert_eq!(all["clash"].status, SessionStatus::Running);
+    assert_eq!(workspace_rows(&db, Some("one"))?.len(), 1);
+    for id in ["another", "prior", "busy", "clash", "missing"] {
+        assert!(!write_archive(&db, id, true, cwd)?);
+    }
+    assert!(write_archive(&db, "one", true, cwd)?);
+    assert!(!write_archive(&db, "one", true, cwd)?);
+    assert!(write_archive(&db, "one", false, cwd)?);
+    assert!(!write_archive(&db, "one", false, cwd)?);
+    assert_eq!(db.total_changes(), 8);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn move_workspace_uses_workbuddy_metadata_over_old_jsonl() -> Result<()> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(
@@ -1139,8 +1189,129 @@ fn update_workspace(
     Ok(())
 }
 
+/// Bulk lookups must distinguish an unavailable DB from a file-only session.
+/// Avoid the recent-session sort and the optional usage table on this path.
+fn workspace_rows(
+    conn: &Connection,
+    only: Option<&str>,
+) -> Result<HashMap<String, WorkBuddyDbMeta>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, COALESCE(cwd, ''), LOWER(COALESCE(status, '')), COALESCE(deleted_at, 0)
+           FROM sessions WHERE ?1 IS NULL OR id = ?1 COLLATE BINARY",
+    )?;
+    let mut rows = stmt.query([only])?;
+    let mut out = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let status = match row.get::<_, String>(2)?.as_str() {
+            "working" | "running" | "in_progress" | "inprogress" | "queued" => {
+                SessionStatus::Running
+            }
+            "waiting_input" | "waitinginput" | "waiting_for_input" | "pending_approval" => {
+                SessionStatus::WaitingInput
+            }
+            _ => SessionStatus::Idle,
+        };
+        let meta = WorkBuddyDbMeta {
+            id: id.clone(),
+            cwd: row.get(1)?,
+            status,
+            archived: row.get::<_, i64>(3)? > 0,
+            title: String::new(),
+            model: None,
+            updated_at_ms: 0,
+            context_usage: None,
+        };
+        // Neither duplicate row is safe to mutate. The write also checks uniqueness.
+        out.entry(id)
+            .and_modify(|m: &mut WorkBuddyDbMeta| m.status = SessionStatus::Running)
+            .or_insert(meta);
+    }
+    Ok(out)
+}
+
+/// WorkBuddy's DB is authoritative after moves. File-only records retain the
+/// local archive fallback and cannot update another provider's same-named row.
+pub(super) fn workspace_members(
+    cwd: &str,
+    only: Option<&str>,
+) -> Result<Vec<super::workspace_archive::Member>> {
+    use super::workspace_archive::Member;
+    let path = workbuddy_home()?.join("workbuddy.db");
+    let mut db = if path.try_exists()? {
+        workspace_rows(&open_ro(&path)?, only)?
+    } else {
+        HashMap::new()
+    };
+    let files = find_all_session_files();
+    if db.is_empty() && files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let running = active_ps_session_ids();
+    let mut members = Vec::new();
+    let mut by_id: HashMap<&str, Vec<&SessionFileEntry>> = HashMap::new();
+    for file in &files {
+        if let Some(stem) = file.path.file_stem().and_then(|n| n.to_str())
+            && only.is_none_or(|id| id == stem)
+        {
+            by_id.entry(stem).or_default().push(file);
+        }
+    }
+    for (id, entries) in by_id {
+        let meta = db.remove(id);
+        let conflict = entries.len() != 1 || (meta.is_some() && !entries[0].is_workbuddy);
+        if meta
+            .as_ref()
+            .is_some_and(|m| m.cwd != cwd && !m.cwd.is_empty())
+            && !conflict
+        {
+            continue;
+        }
+        let mut matches = meta.as_ref().is_some_and(|m| m.cwd == cwd);
+        let mut busy = conflict
+            || running.contains(id)
+            || meta
+                .as_ref()
+                .is_some_and(|m| m.cwd.is_empty() || m.status != SessionStatus::Idle);
+        for entry in entries {
+            let metadata = meta.as_ref().filter(|_| entry.is_workbuddy);
+            if let Some(s) = summarize_session_file(entry, &running, metadata, false) {
+                matches |= s.cwd == cwd;
+                busy |= s.id != id
+                    || matches!(
+                        s.status,
+                        SessionStatus::Running | SessionStatus::WaitingInput
+                    );
+            } else {
+                busy = true;
+            }
+        }
+        if matches {
+            let mut member = Member::new(
+                AgentKind::Codebuddy,
+                id.to_owned(),
+                meta.as_ref().is_some_and(|m| m.archived),
+                busy,
+            );
+            member.local_only = meta.is_none();
+            members.push(member);
+        }
+    }
+    for (id, m) in db {
+        if m.cwd == cwd {
+            let busy = running.contains(&id) || m.status != SessionStatus::Idle;
+            members.push(Member::new(AgentKind::Codebuddy, id, m.archived, busy));
+        }
+    }
+    Ok(members)
+}
+
 /// Archive or restore a WorkBuddy session by toggling `deleted_at` in `~/.workbuddy/workbuddy.db`.
 pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
+    set_archived_in(session_id, archived, None)
+}
+
+pub(super) fn set_archived_in(session_id: &str, archived: bool, cwd: Option<&str>) -> Result<bool> {
     let Ok(wb) = workbuddy_home() else {
         return Ok(false);
     };
@@ -1154,11 +1325,32 @@ pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
     )
     .with_context(|| format!("failed to open WorkBuddy DB {}", db.display()))?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(2000));
+    write_archive(&conn, session_id, archived, cwd)
+}
+
+fn write_archive(
+    conn: &Connection,
+    session_id: &str,
+    archived: bool,
+    cwd: Option<&str>,
+) -> Result<bool> {
     let deleted_at: Option<i64> = if archived {
         Some(chrono::Utc::now().timestamp_millis())
     } else {
         None
     };
+    if let Some(cwd) = cwd {
+        return Ok(conn.execute(
+            "UPDATE sessions SET deleted_at = ?1
+             WHERE id = ?2 COLLATE BINARY AND cwd = ?3 COLLATE BINARY
+               AND (COALESCE(deleted_at, 0) > 0) != ?4
+               AND LOWER(COALESCE(status, '')) NOT IN
+                   ('working','running','in_progress','inprogress','queued',
+                    'waiting_input','waitinginput','waiting_for_input','pending_approval')
+               AND (SELECT COUNT(*) FROM sessions WHERE id = ?2 COLLATE BINARY) = 1",
+            rusqlite::params![deleted_at, session_id, cwd, archived],
+        )? == 1);
+    }
     let updated = conn.execute(
         "UPDATE sessions SET deleted_at = ?1 WHERE id = ?2",
         rusqlite::params![deleted_at, session_id],

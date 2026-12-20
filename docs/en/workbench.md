@@ -54,6 +54,10 @@ AI Sessions (AI 会话) keeps the project list and task composer for an individu
 
 When grouped by workspace, tap a folder heading to collapse or expand it. The list and conversation drawer share this setting per host and full path across restarts. Search temporarily expands matches. Active tasks, pending replies and queued messages remain visible in their own section.
 
+**Quick move** · In the session list or drawer, press and drag a conversation onto another folder heading on the same host. Release when 移到这里 appears. A collapsed destination opens automatically. Tap 撤销 to undo.
+
+If the destination is missing from the list, enter the path manually.
+
 1. Swipe right or long press a conversation and choose 迁移目录. You can also use the ellipsis menu inside a conversation.
 2. Check the host, conversation and original path. Pick a recent folder or enter an existing absolute path on the same computer. Tap 迁移.
 3. A confirmed move expands the destination. The next prompt uses the new directory. The session ID, history and in-memory draft are preserved. Project files and Git changes stay where they are. Choose the original path to move back.
@@ -63,6 +67,16 @@ The host needs a `redlander-agent` build with `session.move`. This works for dat
 | Collapse Backup | Move the conversation to Photo Library |
 | :---: | :---: |
 | <img src="../images/folded.png" alt="Active tasks remain visible above collapsed folders" width="245" /> | <img src="../images/moved.png" alt="The destination expands to show the conversation" width="245" /> |
+
+### Archive a folder
+
+Swipe left on a folder heading, even when collapsed. Tap 归档目录 and check the host, full path and count before confirming. The host includes all assistants in that exact folder, even conversations older than 30 days or hidden by search. Subfolders, other hosts and project files stay untouched.
+
+The host skips running, queued, pending or locked conversations. File-only CodeBuddy records and Antigravity conversations without a configured bridge use Moonshot’s local archive. Tap 撤销 to restore just the conversations confirmed archived in this operation. Refresh after a disconnect to check any unconfirmed changes. The host needs a build with `workspace.archive_preview` and `workspace.set_archived`.
+
+| Swipe a folder heading | Undo the archive |
+| :---: | :---: |
+| <img src="../images/archiveswipe.png" alt="Swipe left to show the archive action" width="245" /> | <img src="../images/archived.png" alt="Three conversations archived while active ones stay visible" width="245" /> |
 
 ### Minimize and resume conversations
 
@@ -74,7 +88,7 @@ Tap the icon beside Back in a conversation to minimize it. A floating button sta
 
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 11) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 12) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 
@@ -135,6 +149,7 @@ Simulator testing has verified three simultaneous connections, separate conversa
 | --- | --- |
 | [TaskCenter](../../ios/Moonshot/Core/TaskCenter.swift) · [HostTask](../../ios/Moonshot/Core/HostTask.swift) | Connections are independent. Each task combines host ID, assistant and session ID. |
 | [AppStore](../../ios/Moonshot/Modules/Redlander/Store/AppStore.swift) · [Task review](../../ios/Moonshot/Shell/TaskReviewView.swift) | Keep connection state separate and inspect requests or results without changing the conversation subscription. |
+| [Drag and drop](../../ios/Moonshot/Modules/Redlander/Views/WorkspaceDrag.swift) · [Folder archive](../../crates/redlander-agent/src/adapters/workspace_archive.rs) | A drag stays in the app on a single host. The host rechecks the directory and state before each write. |
 | [Host replies](../../crates/redlander-agent/src/adapters/reply.rs) · [Alerts](../../ios/Moonshot/Core/TaskAlerts.swift) | Check the current request, reject duplicates and disclose only the event type in notifications. |
 | [Modules and navigation](../../ios/Moonshot/Core/LanderModule.swift) | Redlander handles assistants and Bluelander handles terminals. Distributed compute, containers and cross-host file sync are planned. |
 

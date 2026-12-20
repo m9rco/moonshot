@@ -52,6 +52,10 @@ open ios/Moonshot.xcodeproj
 
 在「按工作区分组」下，轻点文件夹标题收起或展开目录。会话列表和左侧抽屉共享折叠状态，分别按主机和完整路径记忆。搜索时临时展开匹配结果，清空后恢复。待回复、运行中和排队的任务仍单独显示。
 
+**快速迁移**　在会话列表或左侧抽屉按住会话，拖到同一主机上另一个文件夹标题，看到「移到这里」后松手。折叠的目标目录会自动展开。移错了可在底部点「撤销」。
+
+如果目标目录不在列表里，可以手动选择路径。
+
 1. 在会话行向右滑或长按，选择「迁移目录」。也可从对话右上角「…」打开。
 2. 核对主机、会话和原路径。选择常用目录，或输入**同一主机上已存在的绝对路径**，点「迁移」。
 3. 主机确认后会自动展开目标目录。继续对话将使用新工作目录，原会话 ID、历史和内存里的草稿保留。项目文件和 Git 变更留在原处。要移回去，再次选择原目录即可。
@@ -61,6 +65,16 @@ open ios/Moonshot.xcodeproj
 | 收起 Backup | 将「整理相册」迁移到 Photo Library |
 | :---: | :---: |
 | <img src="images/folded.png" alt="目录已折叠，正在运行的任务仍可见" width="245" /> | <img src="images/moved.png" alt="目标目录自动展开，显示迁移后的会话" width="245" /> |
+
+### 整目录归档
+
+向左滑动文件夹标题，点「归档目录」。确认主机、完整路径和会话数量后再提交。折叠时也能操作。主机会核对该目录下所有助手的历史会话，包括超过 30 天和被搜索条件隐藏的会话。子目录、其他主机和项目文件不受影响。
+
+运行中、排队中、待审批或被占用的会话会跳过。主机未配置 Antigravity 桥接时，其会话与纯文件 CodeBuddy 会话只在 Moonshot 内标为归档。点底部「撤销」只恢复这次确认归档成功的会话。断线后若还有未确认的结果，请刷新列表核对。主机需更新到支持 `workspace.archive_preview` 和 `workspace.set_archived` 的版本。
+
+| 左滑文件夹标题 | 归档完成后可撤销 |
+| :---: | :---: |
+| <img src="images/archiveswipe.png" alt="左滑露出归档目录按钮" width="245" /> | <img src="images/archived.png" alt="归档 3 个会话，跳过运行中和待回复的会话" width="245" /> |
 
 ### 收起对话，稍后继续
 
@@ -72,7 +86,7 @@ open ios/Moonshot.xcodeproj
 
 ### 手机回复能做什么
 
-- 建议一同构建 iOS 0.2.1（构建号 11）和 `redlander-agent` 0.2.1。只有可控、未归档的待处理计划和问题，且主机返回有效的 `reply_token` 时，任务详情才允许提交。旧版主机缺少此能力时，请先更新对应主机端。
+- 建议一同构建 iOS 0.2.1（构建号 12）和 `redlander-agent` 0.2.1。只有可控、未归档的待处理计划和问题，且主机返回有效的 `reply_token` 时，任务详情才允许提交。旧版主机缺少此能力时，请先更新对应主机端。
 - 在「核对并回复」中检查目标和正文，点「确认提交」后，主机通过 `session.reply` 再次核对当前请求。**这会向对应助手发送一条人工消息。** 桌面原生权限提示必须在来源电脑确认。手机不会代点桌面授权。
 - 若请求已变更或已处理，请刷新。主机重启会使旧令牌失效。送达状态未知时，先打开原会话检查，客户端不会自动重发。收到回执或进入队列后，仍需等待助手执行并检查结果。
 
@@ -107,6 +121,7 @@ xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
 | --- | --- |
 | [TaskCenter](../ios/Moonshot/Core/TaskCenter.swift) · [HostTask](../ios/Moonshot/Core/HostTask.swift) | 每台主机独立连接。任务标识由主机 ID、助手和会话 ID 组成。 |
 | [AppStore](../ios/Moonshot/Modules/Redlander/Store/AppStore.swift) · [任务详情](../ios/Moonshot/Shell/TaskReviewView.swift) | 隔离连接状态与会话数据，单独读取审批和结果。 |
+| [目录手势](../ios/Moonshot/Modules/Redlander/Views/WorkspaceDrag.swift) · [批量归档](../crates/redlander-agent/src/adapters/workspace_archive.rs) | 拖动仅在本应用和同一主机内生效。主机在写入前重新核对目录和会话状态。 |
 | [主机端回复](../crates/redlander-agent/src/adapters/reply.rs) · [通知](../ios/Moonshot/Core/TaskAlerts.swift) | 校验当前请求并拦截重复回复。通知只显示事件类型。 |
 | [导航与模块](../ios/Moonshot/Core/LanderModule.swift) | Redlander 管理 AI 会话，Bluelander 管理终端。分布式计算、容器和跨主机文件同步仍在规划中。 |
 

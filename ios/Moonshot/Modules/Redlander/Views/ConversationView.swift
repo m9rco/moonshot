@@ -163,10 +163,7 @@ struct ConversationView: View {
             }
         }
         .sheet(item: $moving) { row in
-            MoveSessionSheet(host: row.host, session: row.session) {
-                liveGitStatus = nil
-                Task { await refreshGitBadge(cwd: session.cwd) }
-            }
+            MoveSessionSheet(host: row.host, session: row.session)
         }
         .sheet(item: $review) { target in
             TaskReviewView(row: target, store: store, insideConversation: true) { _ in review = nil }
@@ -383,6 +380,11 @@ struct ConversationView: View {
                 liveGitStatus = nil
                 Task { await display(target) }
             }
+        }
+        .onChange(of: session) { previous, current in
+            guard previous.sessionListID == current.sessionListID, previous.cwd != current.cwd else { return }
+            liveGitStatus = nil
+            Task { await refreshGitBadge(cwd: current.cwd) }
         }
         .onChange(of: session.status) { oldStatus, newStatus in
             if oldStatus == .running && newStatus == .idle {

@@ -30,8 +30,7 @@ struct ConversationDrawer: View {
         .padding(.horizontal, 12).frame(minHeight: 40)
         .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         .padding(14)
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 2) {
+        List {
             if !snapshot.attention.isEmpty {
               section("进行中与待处理", sessions: snapshot.attention)
             }
@@ -48,9 +47,11 @@ struct ConversationDrawer: View {
               Text(snapshot.hasSearch ? "没有匹配的会话" : "暂无可切换的会话")
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 24)
             }
-          }
-          .padding(.horizontal, 10).padding(.bottom, 12)
         }
+        .listStyle(.plain)
+        .listSectionSpacing(4)
+        .environment(\.defaultMinListRowHeight, 0)
+        .modifier(WorkspaceControls(worker, location: .drawer))
         .scrollDismissesKeyboard(.interactively)
         Divider()
         Button { choose(.create) } label: {
@@ -71,6 +72,8 @@ struct ConversationDrawer: View {
       .lineLimit(1).truncationMode(.middle)
       .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
       .accessibilityAddTraits(.isHeader)
+      .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
+      .listRowSeparator(.hidden)
     rows(sessions)
   }
 
@@ -103,8 +106,12 @@ struct ConversationDrawer: View {
         .frame(minHeight: 46)
         .background(current ? Color.primary.opacity(0.065) : .clear, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
+        .modifier(WorkspaceDrag(session: target, hostID: worker.hostBinding,
+                                enabled: grouped && worker.connectionState.isConnected))
       }
       .buttonStyle(.plain)
+      .listRowInsets(EdgeInsets(top: 1, leading: 10, bottom: 1, trailing: 10))
+      .listRowSeparator(.hidden)
       .accessibilityIdentifier("sessions.drawer.item." + target.sessionListID)
       .accessibilityAddTraits(current ? .isSelected : [])
       .privacySensitive()
