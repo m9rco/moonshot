@@ -5,7 +5,7 @@ struct SessionListView: View {
     let host: HostProfile
 
     @State private var scope: SessionListSnapshot.Scope = .recent(nil)
-    @State private var groupByWorkspace = false
+    @AppStorage("moonshot.sessions.groupByWorkspace") private var groupByWorkspace = true
     @State private var showAgentCockpit = false
     @State private var searchText = ""
     @State private var newSessionAgent: AgentKind?
@@ -298,6 +298,7 @@ struct SessionListView: View {
                         Label("\(group.label) (\(group.sessions.count))", systemImage: "folder")
                             .textCase(nil)
                             .accessibilityLabel(group.id.isEmpty ? group.label : group.id)
+                            .accessibilityIdentifier("ai.sessions.workspace")
                     }
                 }
             } else if !snapshot.remaining.isEmpty {

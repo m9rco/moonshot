@@ -29,6 +29,8 @@ Configure the terminal separately through [Bluelander](../../deploy/bluelander).
 
 ## Pick up a task
 
+AI Sessions groups by workspace by default. Use the ellipsis menu to switch to recent updates. Your choice is saved on this phone across hosts and app restarts. Viewing archived sessions keeps that preference intact.
+
 The **全部** view groups tasks by priority. Each group shows the most recently updated sessions first. Search matches host names, project paths, assistants, titles, previews and current steps.
 
 | Filter | What to do |
@@ -42,7 +44,7 @@ AI Sessions (AI 会话) keeps the project list and task composer for an individu
 
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 8) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 9) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 

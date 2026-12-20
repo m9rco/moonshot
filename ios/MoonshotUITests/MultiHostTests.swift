@@ -188,6 +188,29 @@ final class MultiHostTests: XCTestCase {
     XCTAssertTrue(app.navigationBars["新建 AI 任务"].waitForExistence(timeout: 5))
     capture("compose")
     tap(app.buttons["取消"])
+
+    // A new list is created for every host. The display preference belongs to the phone.
+    let workspace = app.descendants(matching: .any)["ai.sessions.workspace"].firstMatch
+    let menu = app.buttons["会话显示与连接"]
+    XCTAssertTrue(workspace.waitForExistence(timeout: 6))
+    tap(menu)
+    tap(app.buttons["按最近更新排序"])
+    XCTAssertTrue(contains("最近会话").waitForExistence(timeout: 5))
+    tap(app.navigationBars.buttons["BackButton"])
+    tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "家里")).firstMatch)
+    XCTAssertTrue(contains("最近会话").waitForExistence(timeout: 10))
+    tap(menu)
+    tap(app.buttons["按工作区分组"])
+    XCTAssertTrue(workspace.waitForExistence(timeout: 6))
+    tap(tasks)
+    tap(app.tabBars.buttons["AI 会话"])
+    XCTAssertTrue(workspace.waitForExistence(timeout: 6))
+    app.terminate()
+    app.launch()
+    tap(app.tabBars.buttons["AI 会话"])
+    tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "办公室")).firstMatch)
+    XCTAssertTrue(workspace.waitForExistence(timeout: 15))
+    capture("grouping")
     #else
     throw XCTSkip("Simulator only.")
     #endif
