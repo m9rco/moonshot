@@ -22,7 +22,7 @@ struct ConversationView: View {
     @EnvironmentObject private var center: TaskCenter
     @Environment(\.dismiss) private var dismiss
     let initialSession: AgentSession
-    var skipInitialFetch: Bool = false
+    @State private var titleWidth: CGFloat = 128
 
     @StateObject private var reading = ConversationReading()
     @State private var initialAnchor: String?
@@ -96,6 +96,13 @@ struct ConversationView: View {
         return out
     }
 
+    private var composer: some View {
+        ConversationComposer(draft: store.draft(for: session), session: session,
+                             inspect: { showInspectorSheet = true },
+                             sent: { scrollToBottomTrigger += 1 })
+            .id(session.sessionListID)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
 
@@ -135,8 +142,15 @@ struct ConversationView: View {
                     handleOpenURL(url)
                 })
 
-            if let pending = store.pendingInteraction, pending.pending,
-               session.status == .waitingInput, let host = store.activeHost {
+            if let pending = store.pendingInteraction, pending.pending, pending.kind == "question",
+               !pending.questions.isEmpty, session.status == .waitingInput, !session.archived,
+               let host = store.activeHost {
+                let row = HostTask(host: host, session: session, online: store.connectionState.isConnected)
+                ConversationQuestionCard(row: row, store: store, request: pending) { composer }
+                    .id(ConversationQuestionCardID(task: row.id, request: pending,
+                          entry: store.entries.last(where: { $0.interaction == pending })?.id))
+            } else if let pending = store.pendingInteraction, pending.pending,
+                      session.status == .waitingInput, let host = store.activeHost {
                 Button {
                     review = HostTask(host: host, session: session, online: store.connectionState.isConnected)
                 } label: {
@@ -154,12 +168,9 @@ struct ConversationView: View {
                     .padding(.horizontal, 12)
                 }
                 .buttonStyle(.plain)
-            }
-            if !session.archived {
-                ConversationComposer(draft: store.draft(for: session), session: session,
-                                     inspect: { showInspectorSheet = true },
-                                     sent: { scrollToBottomTrigger += 1 })
-                    .id(session.sessionListID)
+                if !session.archived { composer }
+            } else if !session.archived {
+                composer
             }
         }
         .sheet(item: $moving) { row in
@@ -168,11 +179,16 @@ struct ConversationView: View {
         .sheet(item: $review) { target in
             TaskReviewView(row: target, store: store, insideConversation: true) { _ in review = nil }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            // Leave room for Back, Float and both trailing controls even on a narrow phone.
+            titleWidth = min(230, max(76, width - 256))
+        }
         .navigationBarTitleDisplayMode(.inline)
         .tint(.primary)
         .toolbar(.hidden, for: .tabBar)
         .navigationDestination(item: $pushedNewSession) { created in
-            ConversationView(initialSession: created, skipInitialFetch: false)
+            ConversationView(initialSession: created)
+                .environmentObject(store)
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -206,13 +222,14 @@ struct ConversationView: View {
                                 .frame(width: 5, height: 5)
                             Text([store.activeHost?.name, session.agent.shortBadge, session.shortCwd.split(separator: "/").last.map(String.init)]
                                 .compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption2).lineLimit(1).truncationMode(.tail)
+                                .font(.caption2).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle)
                         }
                         .foregroundStyle(.secondary)
                         .privacySensitive()
                     }
                     .foregroundStyle(Color.primary)
-                    .frame(maxWidth: 210)
+                    .frame(width: titleWidth)
+                    .clipped()
                 }
                 .accessibilityIdentifier("conversation.drawer")
                 .accessibilityHint("打开会话抽屉，可搜索或新建会话")
@@ -334,6 +351,7 @@ struct ConversationView: View {
             ) { created in
                 pushedNewSession = created
             }
+            .environmentObject(store)
         }
         .sheet(item: $openedWebLink) { target in
             InAppSafariView(url: target.url)
@@ -360,7 +378,11 @@ struct ConversationView: View {
             reading.hostID = store.hostBinding
             center.reader = reading
             store.conversationOwner = reading.owner
-            await display(initialSession, skipFetch: skipInitialFetch && store.activeSession?.sessionListID == initialSession.sessionListID)
+            if let created = store.takeCreatedSession(for: initialSession) {
+                await display(created, skipFetch: true)
+            } else {
+                await display(initialSession)
+            }
         }
         .onChange(of: reading.choice) { _, choice in
             guard let choice else { return }
@@ -514,7 +536,7 @@ struct ConversationView: View {
                 Image(systemName: "wifi.exclamationmark")
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Connection dropped")
+                    Text("与主机的连接已断开")
                         .font(.caption.weight(.semibold))
                     if case let .failed(reason) = store.connectionState, !reason.isEmpty {
                         Text(reason)
@@ -530,7 +552,8 @@ struct ConversationView: View {
                 }
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
+                .tint(.indigo)
+                .controlSize(.small)
             }
         }
         .padding(.horizontal, 12)

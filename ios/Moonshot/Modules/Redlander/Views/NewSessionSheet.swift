@@ -87,6 +87,7 @@ struct NewSessionSheet: View {
                                 .foregroundStyle(selectedAgent.tint)
                         }
                     }
+                    .accessibilityIdentifier("newSession.send")
                     .disabled(
                         isCreating || !selectedPhotoItems.isEmpty || !store.connectionState.isConnected
                             || (prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty)
@@ -187,6 +188,7 @@ struct NewSessionSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("newSession.agent")
             .listRowInsets(compactInsets)
             if let quota = selectedRuntime?.quota, let badge = quota.compactBadgeText {
                 LabeledContent(quota.planLabel ?? "额度", value: badge)
@@ -203,6 +205,7 @@ struct NewSessionSheet: View {
         Section {
             TextField("要让 \(store.activeHost?.name ?? "主机") 做什么？", text: $prompt, axis: .vertical)
                 .lineLimit(3...9)
+                .accessibilityIdentifier("newSession.prompt")
             HStack(spacing: 6) {
                 attachmentMenu
                 if selectedPhotoItems.isEmpty {
@@ -279,6 +282,7 @@ struct NewSessionSheet: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .accessibilityLabel("工作目录")
+                    .accessibilityIdentifier("newSession.cwd")
                 if !store.workspaces.isEmpty {
                     Menu {
                         ForEach(store.workspaces, id: \.self) { path in
@@ -296,11 +300,19 @@ struct NewSessionSheet: View {
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("选择工作目录")
+                    .accessibilityIdentifier("newSession.chooseFolder")
                 }
             }
             .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 6))
         } header: {
             Text("工作目录").font(.caption.weight(.medium))
+        } footer: {
+            if selectedAgent == .agv {
+                Text(cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? "未选择工作目录，Antigravity 将创建独立会话。"
+                     : "主机会先核对目录。未登记的目录会在 Antigravity 中创建本地项目。")
+                    .font(.caption)
+            }
         }
     }
 

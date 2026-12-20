@@ -86,13 +86,25 @@ Tap the icon beside Back in a conversation to minimize it. A floating button sta
 - Long press a single floating button and choose 移出浮窗, or tap × in the list. Remote work continues. Archived sessions and sessions still being created cannot be minimized.
 - The button appears only inside Moonshot. Returning tries to restore the last visible message. Drafts, attachments and reading positions stay in memory. After a restart, saved host IDs and session fingerprints bring back shortcuts once a matching session list syncs.
 
+### Start an Antigravity conversation in a workspace
+
+In AI 会话, choose a host, start a new session and select Antigravity. Choose a folder under 工作目录 or enter an absolute path on that host. Leave it blank to omit a workspace. With the desktop bridge, the host looks up the local project, registers the existing folder if needed and checks the binding before sending the prompt. Registration does not create folders, grant trust or reassign old conversations.
+
+The phone keeps the original connection and displays your first message when the host accepts the task. If the result is unclear, refresh the same host before trying again.
+
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 12) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
-- Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
+- Build iOS 0.2.1 (build 13) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. Ordinary text and plan replies send a user-authored message. Native Antigravity answers go to the specific question, without an extra chat message. Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 
 Tap the conversation title to switch threads on the same host. Use the plus button for attachments and shortcuts, or open the model menu for reasoning settings. Each host, assistant and thread keeps a separate in-memory draft. Drafts do not survive app termination.
+
+Choose answers in the conversation or task details. A custom answer replaces a single choice and can supplement multiple selections. Pages retain your choices. If the question has changed, the host is offline or the desktop bridge cannot verify the request, you can still copy your answers.
+
+| Multiple selection | Verify the destination and answers |
+| :---: | :---: |
+| <img src="../images/agv-options.png" alt="Two selected options on the phone" width="245" /> | <img src="../images/agv-confirm.png" alt="Review answers to all three questions" width="245" /> |
 
 ## Sync and notifications
 

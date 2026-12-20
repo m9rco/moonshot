@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/en/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2812%29-e94b28" alt="App 0.2.1 (12)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2813%29-e94b28" alt="App 0.2.1 (13)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
@@ -55,7 +55,7 @@
 | --- | --- |
 | **Workbench · 工作台** | Paste a pairing link, pin hosts and inspect Git changes or files in the current project. |
 | **Task Center · 任务中心** | Choose hosts, filter by machine or project, review requests and check failures and recent results. |
-| **AI Sessions · AI 会话** | Collapse folders, drag conversations between them or swipe a folder to archive. Follow streaming output and resume from the floating switcher. |
+| **AI Sessions · AI 会话** | Start a task in a workspace and answer Antigravity questions on iPhone. Drag conversations between folders, swipe to archive and resume from the floating switcher. |
 | **Terminal · 终端** | Connect to tmux over SSH, search sessions, create new ones or switch between them. The terminal uses its own connection settings. |
 
 ## Connect your first computer

@@ -350,6 +350,15 @@ impl AgentManager {
         session_id: &str,
         limit: usize,
     ) -> Result<SessionDetail> {
+        Ok(self.session_snapshot(agent, session_id, limit).await?.0)
+    }
+
+    pub(crate) async fn session_snapshot(
+        &self,
+        agent: AgentKind,
+        session_id: &str,
+        limit: usize,
+    ) -> Result<(SessionDetail, Option<agv::questions::NativeQuestion>)> {
         let sid = session_id.to_owned();
         let limit = limit.clamp(1, 2000);
         let is_running = self
@@ -421,7 +430,12 @@ impl AgentManager {
                 detail.session.status = SessionStatus::Idle;
             }
         }
-        Ok(detail)
+        let native = if agent == AgentKind::Agv {
+            agv::questions::resolve_question(&mut detail).await
+        } else {
+            None
+        };
+        Ok((detail, native))
     }
 
     pub async fn list_workspaces(&self) -> Result<Vec<String>> {

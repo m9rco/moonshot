@@ -36,6 +36,8 @@ use tokio::{
     sync::broadcast,
 };
 
+pub(crate) mod questions;
+
 #[derive(Clone, Debug, Deserialize)]
 struct AgvBridgeConfig {
     ls_address: String,
@@ -333,33 +335,37 @@ fn load_quota(bridge_active: bool) -> AgentQuotaInfo {
     }
 }
 
-fn lookup_project_id_for_cwd(cwd: &str) -> Option<String> {
-    if cwd.trim().is_empty() {
-        return None;
-    }
-    let db = agv_home().ok()?.join("conversation_summaries.db");
-    let conn = open_ro(&db).ok()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT project_id, workspace_uris FROM conversation_summaries
-             WHERE project_id != '' ORDER BY last_modified_time DESC LIMIT 80",
-        )
-        .ok()?;
-    let target = cwd.trim_end_matches(['/', '\\']).to_lowercase();
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .ok()?;
-    for (project_id, uris) in rows.flatten() {
-        let parsed = parse_first_workspace(&uris)
-            .trim_end_matches(['/', '\\'])
-            .to_lowercase();
-        if !parsed.is_empty() && parsed == target {
-            return Some(project_id);
-        }
-    }
-    None
+mod workspace;
+
+/// Keep local bridge credentials and response bodies out of phone errors.
+async fn language_server_request(
+    bridge: &AgvBridgeConfig,
+    method: &'static str,
+    body: Value,
+) -> Result<Value> {
+    let response = shared_local_http_client()
+        .post(format!(
+            "http://{}/exa.language_server_pb.LanguageServerService/{method}",
+            bridge.ls_address
+        ))
+        .timeout(Duration::from_secs(4))
+        .header("Connect-Protocol-Version", "1")
+        .header("x-antigravity-csrf-token", &bridge.csrf_token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Antigravity {method} 服务连接失败或超时"))?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "Antigravity {method} 请求失败 (HTTP {})",
+        response.status().as_u16()
+    );
+    let value: Value = response
+        .json()
+        .await
+        .map_err(|_| anyhow::anyhow!("Antigravity {method} 响应格式异常"))?;
+    anyhow::ensure!(value.is_object(), "Antigravity {method} 响应格式异常");
+    Ok(value)
 }
 
 pub fn detect() -> AgentRuntimeInfo {
@@ -442,6 +448,7 @@ fn shared_local_http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(4)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
@@ -459,6 +466,7 @@ pub struct AgvRemoteConvMeta {
 
 fn parse_agv_conv_meta(c: &Value) -> Option<(String, AgvRemoteConvMeta)> {
     let id = c.get("id").and_then(|x| x.as_str())?;
+    workspace::observe(id, &c["metadata"]);
     let ann = c.get("annotations");
     let st = c.get("state");
     let archived = ann
@@ -625,7 +633,7 @@ pub fn list_sessions(
             let status_str: String = row.get(6)?;
             let not_fully_idle: i64 = row.get(7).unwrap_or(0);
 
-            let cwd = parse_first_workspace(&workspace_uris);
+            let cwd = workspace::displayed_path(&id, parse_first_workspace(&workspace_uris));
             let rmeta = remote_meta.get(&id);
             let updated_at_ms = parse_sqlite_timestamp_ms(&modified)
                 .max(rmeta.map(|m| m.updated_at_ms).unwrap_or(0));
@@ -741,7 +749,7 @@ pub fn list_sessions(
             agent: AgentKind::Agv,
             title: compact_title(&display_title, 72),
             preview: compact_title(&m.summary, 140),
-            cwd: String::new(),
+            cwd: workspace::displayed_path(id, String::new()),
             status: if m.running && has_pending_interaction_fast(id, true) {
                 SessionStatus::WaitingInput
             } else if m.running {
@@ -829,26 +837,11 @@ pub(super) fn workspace_members(
 }
 
 fn parse_first_workspace(raw: &str) -> String {
-    if let Ok(arr) = serde_json::from_str::<Vec<String>>(raw)
-        && let Some(first) = arr.first()
-    {
-        let stripped = first
-            .strip_prefix("file://")
-            .unwrap_or(first)
-            .replace("%3A", ":")
-            .replace("%3a", ":")
-            .replace("%20", " ");
-        // Convert Windows file:///C:/... URIs to C:/...
-        if stripped.len() >= 3
-            && stripped.starts_with('/')
-            && stripped.as_bytes()[1].is_ascii_alphabetic()
-            && stripped.as_bytes()[2] == b':'
-        {
-            return stripped[1..].to_owned();
-        }
-        return stripped;
-    }
-    String::new()
+    serde_json::from_str::<Vec<String>>(raw)
+        .ok()
+        .and_then(|uris| workspace::local_path(uris.first()?))
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_default()
 }
 
 fn parse_sqlite_timestamp_ms(s: &str) -> i64 {
@@ -1143,7 +1136,7 @@ fn get_session_meta(
             let status_str: String = row.get(6)?;
             let not_fully_idle: i64 = row.get(7).unwrap_or(0);
 
-            let cwd = parse_first_workspace(&workspace_uris);
+            let cwd = workspace::displayed_path(&id, parse_first_workspace(&workspace_uris));
             let updated_at_ms = parse_sqlite_timestamp_ms(&modified)
                 .max(rmeta.map(|m| m.updated_at_ms).unwrap_or(0));
             let archived = rmeta.is_some_and(|m| m.archived);
@@ -1225,7 +1218,7 @@ fn get_session_meta(
             agent: AgentKind::Agv,
             title: compact_title(&display_title, 72),
             preview: compact_title(&m.summary, 140),
-            cwd: String::new(),
+            cwd: workspace::displayed_path(session_id, String::new()),
             status: if m.running {
                 SessionStatus::Running
             } else {
@@ -1448,10 +1441,10 @@ pub fn get_session(
         let unreturned = &last_planner_calls[results_after_last_planner..];
         if let Some((_, q_args)) = unreturned.iter().find(|(n, _)| n == "ask_question") {
             if let Some(mut inter) = build_agv_question_interaction(q_args) {
-                let blocks_desktop = session.status == SessionStatus::Running
-                    || session.status == SessionStatus::WaitingInput;
                 inter.pending = true;
-                inter.requires_desktop = blocks_desktop;
+                // A transcript alone cannot address an ask_question response.
+                // Only a fresh, matching native request enables phone submission.
+                inter.requires_desktop = true;
                 if let Some(entry) = entries
                     .iter_mut()
                     .rev()
@@ -1460,7 +1453,7 @@ pub fn get_session(
                     && let Some(ref mut e_inter) = entry.interaction
                 {
                     e_inter.pending = true;
-                    e_inter.requires_desktop = blocks_desktop;
+                    e_inter.requires_desktop = true;
                 }
                 pending_interaction = Some(inter);
                 session.status = SessionStatus::WaitingInput;
@@ -1557,11 +1550,13 @@ fn arg_str(args: &Value, key: &str) -> Option<String> {
 }
 
 fn build_agv_question_interaction(args: &Value) -> Option<AgentInteraction> {
+    let args = unwrap_json_val(args);
     let raw_q = args.get("questions")?;
     let parsed_q = unwrap_json_val(raw_q);
     let arr = parsed_q.as_array()?;
     let mut questions = Vec::new();
     for item in arr {
+        let item = unwrap_json_val(item);
         let q_text = item
             .get("question")
             .or_else(|| item.get("title"))
@@ -1572,15 +1567,24 @@ fn build_agv_question_interaction(args: &Value) -> Option<AgentInteraction> {
             .to_owned();
         let multi = item
             .get("is_multi_select")
+            .or_else(|| item.get("isMultiSelect"))
+            .or_else(|| item.get("multi_select"))
             .or_else(|| item.get("multiSelect"))
-            .and_then(|x| x.as_bool())
+            .and_then(|x| {
+                unwrap_json_val(x)
+                    .as_bool()
+                    .or_else(|| x.as_str()?.parse().ok())
+            })
             .unwrap_or(false);
         let mut options = Vec::new();
-        if let Some(opts) = item.get("options").and_then(|x| x.as_array()) {
+        if let Some(raw_opts) = item.get("options")
+            && let Some(opts) = unwrap_json_val(raw_opts).as_array()
+        {
             for opt in opts {
                 let raw = opt
                     .as_str()
                     .or_else(|| opt.get("label").and_then(|x| x.as_str()))
+                    .or_else(|| opt.get("text").and_then(|x| x.as_str()))
                     .map(str::trim)
                     .unwrap_or("");
                 if raw.is_empty() {
@@ -1590,7 +1594,8 @@ fn build_agv_question_interaction(args: &Value) -> Option<AgentInteraction> {
                 options.push(InteractionOption {
                     label,
                     value: Some(raw.to_owned()),
-                    recommended,
+                    recommended: recommended
+                        || opt.get("recommended").and_then(Value::as_bool) == Some(true),
                 });
             }
         }
@@ -2418,6 +2423,7 @@ pub async fn create_conversation(
     tx: broadcast::Sender<SessionStreamEvent>,
     run_id: String,
 ) -> Result<String> {
+    let directory = workspace::directory(cwd)?;
     if let Some(bridge) = load_bridge_config() {
         let client = shared_local_http_client();
         let url = format!(
@@ -2428,9 +2434,13 @@ pub async fn create_conversation(
             "prompt": [{"text": prompt}],
             "tags": ["redlander"]
         });
-        if let Some(pid) = lookup_project_id_for_cwd(cwd) {
-            body["projectId"] = json!(pid);
-        }
+        let binding = if let Some(path) = &directory {
+            let binding = workspace::resolve(&bridge, path).await?;
+            binding.attach(&mut body);
+            Some(binding)
+        } else {
+            None
+        };
         if let Some(m) = model
             && !m.trim().is_empty()
         {
@@ -2450,20 +2460,22 @@ pub async fn create_conversation(
             .json(&body)
             .send()
             .await
-            .context("failed to call Antigravity ConversationService/CreateConversation")?;
+            .map_err(|_| {
+                anyhow::anyhow!("未收到 Antigravity 创建回执，请先刷新会话列表，避免重复发送。")
+            })?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            bail!("Antigravity ConversationService returned {status}: {text}");
+            bail!("Antigravity 创建会话失败 (HTTP {status})，请先检查会话列表。");
         }
-        let data: Value = resp.json().await?;
-        let id = data
-            .get("conversation")
-            .and_then(|c| c.get("id"))
-            .and_then(|x| x.as_str())
-            .context("missing conversation.id in CreateConversation response")?
-            .to_owned();
+        let data: Value = resp
+            .json()
+            .await
+            .context("创建回执无效，请先检查会话列表。")?;
+        let id = workspace::created_id(&data, binding.as_ref())?;
+        if let Some(path) = directory {
+            workspace::remember(&id, &data["conversation"]["metadata"], &path);
+        }
 
         let _ = tx.send(SessionStreamEvent {
             agent: AgentKind::Agv,
@@ -2485,7 +2497,11 @@ pub async fn create_conversation(
 
     if let Some(cli) = resolve_agy_cli() {
         let session_id = format!("agy-{}", uuid::Uuid::new_v4());
-        let mut child = Command::new(cli)
+        let mut command = Command::new(cli);
+        if let Some(path) = directory {
+            command.current_dir(path);
+        }
+        let mut child = command
             .arg(prompt)
             .env("PATH", augmented_path())
             .stdin(Stdio::null())

@@ -422,6 +422,19 @@ pub struct SessionReplyParams {
     pub expected_interaction: AgentInteraction,
     pub expected_message_count: usize,
     pub reply_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<QuestionAnswer>>,
+}
+
+/// Answers follow the order of the token-bound questions. The host resolves
+/// indices against the authoritative options, never against client text.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionAnswer {
+    #[serde(default)]
+    pub selected: Vec<usize>,
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

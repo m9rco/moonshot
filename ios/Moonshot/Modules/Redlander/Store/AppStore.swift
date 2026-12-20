@@ -45,6 +45,12 @@ final class AppStore: ObservableObject {
     private(set) var hostBinding: UUID?
     private var retired = false
     private var listRevision = 0
+    // session.create subscribes before returning. Keep the first bubble until
+    // navigation adopts the same store and the native list catches up.
+    private var createdRoute: String?
+    private var waitingForIndex: [String: Date] = [:]
+    private var creating = false
+    private var earlyBindings: [String: SessionStreamEvent] = [:]
     private var archiveRevision = 0
     private var applyingWorkspaceArchive = false
     private var polling = false
@@ -68,8 +74,12 @@ final class AppStore: ObservableObject {
     }
 
     private func recordList(_ list: [AgentSession], hostID: UUID) {
-        sessions = list
-        cachedSessionsByHost[hostID] = list
+        let indexed = Set(list.map(\.sessionListID))
+        let now = Date()
+        waitingForIndex = waitingForIndex.filter { !indexed.contains($0.key) && $0.value > now }
+        let recent = sessions.filter { waitingForIndex[$0.sessionListID] != nil && !$0.archived }
+        sessions = recent + list
+        cachedSessionsByHost[hostID] = sessions
         lastListSync = Date()
         onListSync?()
     }
@@ -355,6 +365,7 @@ final class AppStore: ObservableObject {
         let switchingHost = activeHost?.id != latestHost.id
         activeHost = latestHost
         connectionState = .connecting
+        if switchingHost { waitingForIndex.removeAll() }
         if switchingHost || !preserveSessionState {
             hostOverview = cachedOverviewByHost[latestHost.id]
             sessions = cachedSessionsByHost[latestHost.id] ?? []
@@ -1154,14 +1165,15 @@ final class AppStore: ObservableObject {
 
     private var repliesInFlight = Set<HostTaskID>()
 
-    func answerTask(_ key: HostTaskID, detail: SessionDetail, reply: String) async throws -> SessionRunResult {
+    func answerTask(_ key: HostTaskID, detail: SessionDetail, reply: String,
+                    answers: [QuestionAnswer]? = nil) async throws -> SessionRunResult {
         let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canAccess(key), key.matches(detail.session), detail.allowsTaskReply,
               repliesInFlight.insert(key).inserted else { throw TaskReviewError.stale }
         defer { repliesInFlight.remove(key) }
         let client = self.client
         // The server rechecks the exact request token at dispatch. Never retry a write on reconnect.
-        let result = try await client.reply(to: detail, prompt: text)
+        let result = try await client.reply(to: detail, prompt: text, answers: answers)
         guard client === self.client, canAccess(key), result.sessionId == key.sessionID else {
             throw TaskReviewError.uncertain
         }
@@ -1171,6 +1183,7 @@ final class AppStore: ObservableObject {
     }
 
     func openSession(_ session: AgentSession, entryLimit: Int = 150) async {
+        createdRoute = nil
         let client = self.client
         activeSession = session
         entries = cachedEntriesBySession[modelKey(for: session)] ?? []
@@ -1246,6 +1259,7 @@ final class AppStore: ObservableObject {
     }
 
     private func resetConversation() {
+        createdRoute = nil
         activeSession = nil
         entries = []
         pendingInteraction = nil
@@ -1543,15 +1557,34 @@ final class AppStore: ObservableObject {
             let badges = attachments.map { "📎 `\($0.filename)` (\($0.sizeLabel))" }.joined(separator: "  ")
             return trimmed.isEmpty ? badges : "\(trimmed)\n\n\(badges)"
         }()
-        let res = try await client.createSession(
-            agent: agent,
-            cwd: cwd,
-            prompt: trimmed,
-            model: model,
-            attachments: payloads
-        )
-        guard self.client === client else { throw CancellationError() }
-        let titleBase = trimmed.isEmpty ? (attachments.first?.filename ?? "File Task") : trimmed
+        return try await performCreate(agent: agent, cwd: cwd, model: model,
+                                       prompt: trimmed, displayText: displayText,
+                                       filename: attachments.first?.filename) {
+            try await client.createSession(agent: agent, cwd: cwd, prompt: trimmed,
+                                           model: model, attachments: payloads)
+        }
+    }
+
+    func performCreate(agent: AgentKind, cwd: String, model: String?, prompt trimmed: String,
+                       displayText: String, filename: String? = nil,
+                       request: () async throws -> SessionRunResult) async throws -> AgentSession {
+        guard !creating, !retired, let hostID = hostBinding, activeHost?.id == hostID,
+              connectionState.isConnected, isNetworkAvailable else { throw AgentClientError.notConnected }
+        let client = self.client
+        creating = true
+        defer { creating = false; earlyBindings.removeAll() }
+        let res: SessionRunResult
+        do {
+            res = try await request()
+        } catch let AgentClientError.rpcError(message) {
+            throw AgentClientError.rpcError(message)
+        } catch {
+            throw AgentClientError.rpcError("未能确认创建结果，请先刷新原主机的会话列表，避免重复发送。")
+        }
+        guard self.client === client, activeHost?.id == hostID, !retired, !res.sessionId.isEmpty else {
+            throw AgentClientError.rpcError("主机连接已变化，请返回原主机查看新会话。")
+        }
+        let titleBase = trimmed.isEmpty ? (filename ?? "文件任务") : trimmed
         let placeholder = AgentSession(
             id: res.sessionId,
             agent: agent,
@@ -1565,9 +1598,20 @@ final class AppStore: ObservableObject {
             controllable: true,
             controlHint: nil
         )
-        sessions.insert(placeholder, at: 0)
+        listRevision += 1
+        let key = placeholder.sessionListID
+        if let (oldAgent, oldID) = activeSubscribedKey, oldAgent != agent || oldID != res.sessionId {
+            Task { try? await client.unsubscribe(agent: oldAgent, sessionId: oldID) }
+        }
+        // The previous view may disappear after the new view has been pushed.
+        // It must not close the just-created subscription.
+        conversationOwner = nil
+        resetConversation()
+        createdRoute = key
+        waitingForIndex[key] = Date().addingTimeInterval(60)
+        sessions = [placeholder] + sessions.filter { $0.sessionListID != key }
         activeSession = placeholder
-        queuedPrompts = []
+        if !cwd.isEmpty { WorkspaceDisclosure.expand(hostID: hostID, cwd: cwd) }
         if let model, !model.isEmpty {
             selectedModelOverrides[modelKey(for: placeholder)] = model
         }
@@ -1587,7 +1631,22 @@ final class AppStore: ObservableObject {
         streamingBuffer = ""
         conversationError = nil
         activeSubscribedKey = (agent, res.sessionId)
-        return placeholder
+        if placeholder.id == "pending-" + res.runId, let event = earlyBindings[res.runId], event.agent == agent {
+            handleStreamEvent(event)
+        }
+        let created = activeSession ?? placeholder
+        createdRoute = created.sessionListID
+        cachedEntriesBySession[modelKey(for: created)] = entries
+        cachedSessionsByHost[hostID] = sessions
+        return created
+    }
+
+    func takeCreatedSession(for route: AgentSession) -> AgentSession? {
+        guard createdRoute == route.sessionListID, let current = activeSession,
+              current.agent == route.agent, activeHost?.id == hostBinding,
+              (route.id == current.id || route.id.hasPrefix("pending-")) else { return nil }
+        createdRoute = nil
+        return current
     }
 
     func cancelActiveRun() async {
@@ -1626,7 +1685,7 @@ final class AppStore: ObservableObject {
             let pendingId = event.runId.map { "pending-\($0)" }
             if let current = activeSession,
                current.agent == event.agent,
-               current.id.hasPrefix("pending-")
+               current.id == pendingId
             {
                 let rebound = AgentSession(
                     id: event.sessionId,
@@ -1641,11 +1700,24 @@ final class AppStore: ObservableObject {
                     controllable: current.controllable,
                     controlHint: current.controlHint
                 )
-                sessions.removeAll { $0.id == current.id }
-                sessions.insert(rebound, at: 0)
+                listRevision += 1
+                if let expiry = waitingForIndex.removeValue(forKey: current.sessionListID) {
+                    waitingForIndex[rebound.sessionListID] = expiry
+                }
+                let old = modelKey(for: current), new = modelKey(for: rebound)
+                if let model = selectedModelOverrides.removeValue(forKey: old) { selectedModelOverrides[new] = model }
+                if let draft = drafts.removeValue(forKey: old) { drafts[new] = draft }
+                cachedEntriesBySession[old] = nil
+                cachedEntriesBySession[new] = entries
+                sessions = [rebound] + sessions.filter {
+                    $0.sessionListID != current.sessionListID && $0.sessionListID != rebound.sessionListID
+                }
                 activeSession = rebound
                 activeSubscribedKey = (event.agent, event.sessionId)
                 return
+            }
+            if creating, let run = event.runId, earlyBindings.count < 16 {
+                earlyBindings[run] = event
             }
             if let pendingId,
                let idx = sessions.firstIndex(where: { $0.id == pendingId && $0.agent == event.agent })

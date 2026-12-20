@@ -33,7 +33,7 @@ enum AgentClientError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConnected: return "Not connected to host."
+        case .notConnected: return "尚未连接到主机，请重新连接。"
         case .invalidURL: return "Invalid host connection URL."
         case let .rpcError(msg): return msg
         case let .pairingFailed(msg): return msg
@@ -862,21 +862,25 @@ actor AgentClient {
         if !attachments.isEmpty {
             params["attachments"] = attachments.map(\.dictionary)
         }
-        return try await callDecoded(method: "session.create", params: params)
+        return try await callDecoded(method: "session.create", params: params, timeoutSeconds: agent == .agv ? 60 : 20)
     }
 
     // A guarded response must never fall back to session.send on an older host.
-    func reply(to detail: SessionDetail, prompt: String) async throws -> SessionRunResult {
+    func reply(to detail: SessionDetail, prompt: String, answers: [QuestionAnswer]? = nil) async throws -> SessionRunResult {
         guard let interaction = detail.pendingInteraction, let token = detail.replyToken else { throw TaskReviewError.stale }
         let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(interaction))
-        return try await callDecoded(method: "session.reply", params: [
+        var params: [String: Any] = [
             "agent": detail.session.agent.rawValue,
             "session_id": detail.session.id,
             "expected_interaction": encoded,
             "reply_token": token,
             "expected_message_count": detail.session.messageCount,
             "prompt": prompt
-        ])
+        ]
+        if let answers {
+            params["answers"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(answers))
+        }
+        return try await callDecoded(method: "session.reply", params: params)
     }
 
     func sendMessage(

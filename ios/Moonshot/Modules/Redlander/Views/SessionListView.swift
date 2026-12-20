@@ -3,6 +3,7 @@ import SwiftUI
 struct SessionListView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var center: TaskCenter
+    @EnvironmentObject private var router: MoonshotRouter
     let host: HostProfile
 
     @State private var scope: SessionListSnapshot.Scope = .recent(nil)
@@ -13,7 +14,6 @@ struct SessionListView: View {
     @State private var showNewSessionSheet = false
     @State private var inspectedAgent: AgentKind?
     @State private var movingSession: AgentSession?
-    @State private var pushedSession: AgentSession?
 
     private var isCurrentHost: Bool { store.activeHost?.id == host.id }
     private var connected: Bool { isCurrentHost && store.connectionState.isConnected }
@@ -68,9 +68,6 @@ struct SessionListView: View {
                 await store.refreshSessions()
             }
         }
-        .navigationDestination(item: $pushedSession) { session in
-            ConversationView(initialSession: session, skipInitialFetch: true)
-        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
@@ -104,8 +101,10 @@ struct SessionListView: View {
         }
         .sheet(isPresented: $showNewSessionSheet) {
             NewSessionSheet(initialAgent: newSessionAgent) { created in
-                pushedSession = created
+                guard center.worker(host.id) === store, store.hostBinding == host.id else { return }
+                router.aiPath.append(HostConversation(hostID: host.id, session: created))
             }
+            .environmentObject(store)
         }
         .sheet(item: $movingSession) { session in
             MoveSessionSheet(host: host, session: session) {

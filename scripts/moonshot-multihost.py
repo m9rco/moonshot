@@ -184,6 +184,11 @@ def fake_codex(home, args):
 
 def launch(home):
     seed(home)
+    if os.environ.get("MOONSHOT_QA_AGV") == "1":
+        if home.name != "home" or os.environ.get("MOONSHOT_QA_MOVE") != "1":
+            sys.exit("AGV requires the single-host fixture")
+        from moonshot_agv_fixture import start_bridge
+        start_bridge(home, home.parent.parent)
     # The agent prepends .volta/bin even when PATH is restricted. Shadow installed CLIs.
     tools = home / ".volta/bin"
     tools.mkdir(parents=True)

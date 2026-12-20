@@ -11,6 +11,7 @@ struct TaskReviewView: View {
   @State private var loading = false
   @State private var sending = false
   @State private var draft = ""
+  @State private var answers = QuestionDraft()
   @State private var confirming = false
   @State private var feedback: String?
   @State private var sent = false
@@ -94,7 +95,7 @@ struct TaskReviewView: View {
       .scrollDismissesKeyboard(.interactively)
       .interactiveDismissDisabled(sending)
       .task(id: connected) {
-        if connected { await load() } else { detail = nil; confirming = false; draft = "" }
+        if connected { await load() } else { detail = nil; confirming = false; draft = ""; answers = QuestionDraft() }
       }
       .alert("向「\(row.host.name)」提交回复？", isPresented: $confirming) {
         Button("取消", role: .cancel) {}
@@ -106,17 +107,27 @@ struct TaskReviewView: View {
     }
   }
 
+  private func requestText(_ request: AgentInteraction, detail: SessionDetail) -> String? {
+    guard let entry = detail.entries.last(where: { $0.interaction == request || $0.kind == .assistant }),
+          !entry.text.isEmpty, entry.text != request.summary else { return nil }
+    if request.kind == "question", !request.questions.isEmpty, entry.toolName == "Question" { return nil }
+    return entry.text
+  }
+
   @ViewBuilder
   private func requestSection(_ request: AgentInteraction, detail: SessionDetail) -> some View {
+    let choosing = request.kind == "question" && !request.questions.isEmpty
     Section(request.kind == "plan_review" ? "计划审批" : "等待处理") {
-      Text(request.title == "Implementation Plan" ? "实施计划" : request.title).font(.subheadline.weight(.semibold))
+      if choosing {
+        let count = request.questions.indices.filter { answers.answered($0) }.count
+        Text("已答 \(count) / \(request.questions.count)").font(.subheadline.weight(.semibold))
+      } else {
+        Text(request.title == "Implementation Plan" ? "实施计划" : request.title).font(.subheadline.weight(.semibold))
+      }
       if let summary = request.summary { Text(summary).textSelection(.enabled) }
       if let command = request.commandDetail { Text(command).font(.body.monospaced()).textSelection(.enabled) }
       if let path = request.artifactPath { Text(path).font(.footnote.monospaced()).textSelection(.enabled) }
-      if let entry = detail.entries.last(where: { $0.interaction == request || $0.kind == .assistant }),
-         !entry.text.isEmpty, entry.text != request.summary {
-        Text(entry.text).textSelection(.enabled)
-      }
+      if let text = requestText(request, detail: detail) { Text(text).textSelection(.enabled) }
       if request.requiresDesktop || request.kind == "desktop_approval" {
         Label("需要在来源电脑上确认，处理后请刷新。", systemImage: "desktopcomputer").foregroundStyle(.orange)
           .accessibilityIdentifier("tasks.desktopOnly")
@@ -126,20 +137,24 @@ struct TaskReviewView: View {
         Text("当前请求不支持手机核验。请检查原会话或升级主机端。")
       }
     }
-    if detail.allowsTaskReply && !sent {
-      ForEach(request.questions) { question in
-        Section(question.question) {
-          ForEach(question.options) { option in
-            Button(option.label) {
-              if request.questions.count == 1 && !question.multiSelect {
-                draft = option.submitValue
-              } else {
-                draft += (draft.isEmpty ? "" : "\n") + question.question + " — " + option.submitValue
-              }
-            }
-          }
+    if choosing && !sent {
+      ForEach(request.questions.indices, id: \.self) { index in
+        let question = request.questions[index]
+        Section("第 \(index + 1) 题 · \(question.selectionHint)") {
+          QuestionField(question: question, index: index, draft: $answers)
         }
+        .disabled(sending)
       }
+      Section {
+        QuestionAction(row: row, store: store, detail: detail, draft: answers, request: request, sending: $sending) { success, message in
+          sent = success
+          feedback = message
+          self.detail = nil
+        }
+      } footer: {
+        Text(detail.allowsTaskReply ? "答完全部问题后，核对再提交。" : "复制仅保存到剪贴板，请在电脑上完成回答。")
+      }
+    } else if detail.allowsTaskReply && !sent {
       Section {
         ForEach(request.actions) { option in
           if !option.submitValue.isEmpty {
@@ -170,6 +185,7 @@ struct TaskReviewView: View {
     feedback = nil
     sent = false
     draft = ""
+    answers = QuestionDraft()
     do {
       let current = try await store.inspectTask(row.id)
       if !Task.isCancelled { detail = current }

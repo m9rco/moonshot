@@ -452,7 +452,9 @@ async fn dispatch(
                 } else {
                     None
                 };
-                let mut detail = manager.get_session(p.agent, &p.session_id, p.limit).await?;
+                let (mut detail, native) = manager
+                    .session_snapshot(p.agent, &p.session_id, p.limit)
+                    .await?;
                 if p.subscribe {
                     subscriptions.lock().await.insert(key.clone());
                     detail.subscribed = true;
@@ -465,7 +467,7 @@ async fn dispatch(
                         .await
                         .insert(key, PollState::from_detail(&detail, sig));
                 }
-                let token = manager.reply_token(&detail);
+                let token = manager.reply_token(&detail, native.as_ref());
                 let mut value = serde_json::to_value(detail)?;
                 if let Some(token) = token {
                     value["reply_token"] = Value::String(token);

@@ -76,6 +76,27 @@ test -f "$QA/ready" && test -f "$QA/gesture.ready" && TEST_RUNNER_MOONSHOT_QA_GE
 
 界面同时核对运行中的 Codex 会话和等待中的 AGV 会话仍在列表。可在 xcresult 中查看 `dragmoved`、`archiveswipe`、`archiveconfirm`、`archived`、`restored`。结束后在服务终端按 Ctrl+C 清理测试数据。
 
+### Antigravity 工作区和原生答题
+
+用本地回环替身启动单主机测试。项目服务初始为空，创建回执比 SQLite 和会话记录早两秒。测试不会调用真实助手。
+
+```sh
+QA=$(mktemp -d /tmp/moonshot-lab-XXXXXX)
+echo "$QA"
+MOONSHOT_QA_MOVE=1 MOONSHOT_QA_AGV=1 python3 scripts/moonshot-multihost.py "$QA"
+```
+
+另开终端，将 `QA` 设为上述目录，使用未配对的独立模拟器。
+
+```sh
+test -f "$QA/ready" && TEST_RUNNER_MOONSHOT_QA_AGV_DIR="$QA" \
+  xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO -only-testing:MoonshotUITests/AntigravitySessionTests test
+```
+
+测试选择带空格的目录，核对主机和首条消息，回答三题并返回上一题检查多选。仅在点确认后，替身才应收到指定会话和步骤的选项编号。检查 `agv.project`、`agv.created`、`agv.indexed`、`agv.answered`，不应出现 `agv.invalid`。完成后按 Ctrl+C 停止服务。
+
 ### 灵动岛与通知栏
 
 选用支持灵动岛的独立 iPhone 模拟器，在上面的 xcodebuild 前同时设置 `TEST_RUNNER_MOONSHOT_QA_SYSTEM_UI=1`。测试会在这台测试模拟器上允许本地通知，进入主屏、长按灵动岛、下拉通知中心，再轻点回到任务中心。另设 `TEST_RUNNER_MOONSHOT_QA_STALENESS=1` 会多等 125 秒并截取过期状态。收到家里的结果通知后，轻点横幅应打开家里的任务详情。可在 xcresult 中查看 `island`、`expanded`、`lock`、`stale`、`banner`、`target` 附件。系统界面使用简体中文或英文，保持模拟器解锁。
