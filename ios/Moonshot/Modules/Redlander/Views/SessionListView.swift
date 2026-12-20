@@ -12,6 +12,7 @@ struct SessionListView: View {
     @State private var newSessionAgent: AgentKind?
     @State private var showNewSessionSheet = false
     @State private var inspectedAgent: AgentKind?
+    @State private var movingSession: AgentSession?
     @State private var pushedSession: AgentSession?
 
     private var isCurrentHost: Bool { store.activeHost?.id == host.id }
@@ -103,6 +104,11 @@ struct SessionListView: View {
         .sheet(isPresented: $showNewSessionSheet) {
             NewSessionSheet(initialAgent: newSessionAgent) { created in
                 pushedSession = created
+            }
+        }
+        .sheet(item: $movingSession) { session in
+            MoveSessionSheet(host: host, session: session) {
+                searchText = ""
             }
         }
         .sheet(item: $inspectedAgent) { kind in
@@ -293,13 +299,8 @@ struct SessionListView: View {
             }
             if !snapshot.groups.isEmpty {
                 ForEach(snapshot.groups) { group in
-                    Section {
+                    WorkspaceSessionSection(group, hostID: host.id, searching: snapshot.hasSearch, location: .list) {
                         sessionRows(group.sessions)
-                    } header: {
-                        Label("\(group.label) (\(group.sessions.count))", systemImage: "folder")
-                            .textCase(nil)
-                            .accessibilityLabel(group.id.isEmpty ? group.label : group.id)
-                            .accessibilityIdentifier("ai.sessions.workspace")
                     }
                 }
             } else if !snapshot.remaining.isEmpty {
@@ -365,7 +366,12 @@ struct SessionListView: View {
                 )
             }
             .listRowInsets(EdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 12))
+            .accessibilityIdentifier("ai.session." + session.sessionListID)
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                if !session.archived { moveButton(for: session).tint(.indigo) }
+            }
             .contextMenu {
+                if !session.archived { moveButton(for: session) }
                 if session.status == .running && session.agent != .agv {
                     Button(role: .destructive) {
                         Haptics.notify(.warning)
@@ -382,6 +388,14 @@ struct SessionListView: View {
                     .tint(session.archived ? .green : .orange)
             }
         }
+    }
+
+    private func moveButton(for session: AgentSession) -> some View {
+        Button { movingSession = session } label: {
+            Label("迁移目录", systemImage: "folder")
+        }
+        .disabled(!connected)
+        .accessibilityIdentifier("session.move")
     }
 
     private func archiveButton(for session: AgentSession) -> some View {

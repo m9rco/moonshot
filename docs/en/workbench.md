@@ -50,6 +50,20 @@ AI Sessions (AI 会话) keeps the project list and task composer for an individu
 | :---: | :---: |
 | <img src="../images/filters.png" alt="Filter by host and assistant" width="245" /> | <img src="../images/conversations.png" alt="Find and switch conversations on this computer" width="245" /> |
 
+### Collapse folders and move a session
+
+When grouped by workspace, tap a folder heading to collapse or expand it. The list and conversation drawer share this setting per host and full path across restarts. Search temporarily expands matches. Active tasks, pending replies and queued messages remain visible in their own section.
+
+1. Swipe right or long press a conversation and choose 迁移目录. You can also use the ellipsis menu inside a conversation.
+2. Check the host, conversation and original path. Pick a recent folder or enter an existing absolute path on the same computer. Tap 迁移.
+3. A confirmed move expands the destination. The next prompt uses the new directory. The session ID, history and in-memory draft are preserved. Project files and Git changes stay where they are. Choose the original path to move back.
+
+The host needs a `redlander-agent` build with `session.move`. This works for database-backed Codex and WorkBuddy sessions. Antigravity and file-only records are unsupported. Resolve running, pending or queued work, restore archived sessions and release desktop writer locks first. A stale source path is rejected to avoid overwriting another move.
+
+| Collapse Backup | Move the conversation to Photo Library |
+| :---: | :---: |
+| <img src="../images/folded.png" alt="Active tasks remain visible above collapsed folders" width="245" /> | <img src="../images/moved.png" alt="The destination expands to show the conversation" width="245" /> |
+
 ### Minimize and resume conversations
 
 Tap the icon beside Back in a conversation to minimize it. A floating button stays visible across Moonshot tabs. Drag it to either edge or adjust its height. The phone remembers the position.
@@ -60,7 +74,7 @@ Tap the icon beside Back in a conversation to minimize it. A floating button sta
 
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 10) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 11) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 

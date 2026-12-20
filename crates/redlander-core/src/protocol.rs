@@ -431,6 +431,16 @@ pub struct SessionQueueRemoveParams {
     pub queue_id: String,
 }
 
+/// Compare the original directory before changing the workspace of this same thread.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionMoveParams {
+    pub agent: AgentKind,
+    pub session_id: String,
+    pub expected_cwd: String,
+    pub destination: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionArchiveParams {
     pub agent: AgentKind,

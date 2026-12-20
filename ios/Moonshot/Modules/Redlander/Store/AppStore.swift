@@ -605,6 +605,40 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Keep the old directory visible until the bound host confirms the exact move.
+    func moveSession(_ session: AgentSession, to destination: String, on hostID: UUID) async throws {
+        let client = self.client
+        try await performMove(session, to: destination, on: hostID) {
+            try await client.moveSession(session, to: destination)
+        }
+    }
+
+    func performMove(_ original: AgentSession, to destination: String, on hostID: UUID,
+                     request: () async throws -> AgentSession) async throws {
+        let client = self.client
+        guard hostID == hostBinding, activeHost?.id == hostID, !retired,
+              connectionState.isConnected, isNetworkAvailable else { throw AgentClientError.notConnected }
+        let key = original.sessionListID
+        let source = activeSession?.sessionListID == key ? activeSession : sessions.first { $0.sessionListID == key }
+        guard let source, source.cwd == original.cwd, source.moveRestriction == nil,
+              !destination.isEmpty, destination != source.cwd else {
+            throw AgentClientError.rpcError("会话状态或目录已变化，请刷新后再试。")
+        }
+        let result = try await request()
+        guard self.client === client, activeHost?.id == hostID, !retired,
+              result.sessionListID == key, result.cwd == destination else {
+            throw AgentClientError.rpcError("无法确认目标目录，请重新连接原主机并刷新列表。")
+        }
+        listRevision += 1
+        if let index = sessions.firstIndex(where: { $0.sessionListID == key }) {
+            sessions[index].cwd = result.cwd
+        }
+        if activeSession?.sessionListID == key { activeSession?.cwd = result.cwd }
+        cachedSessionsByHost[hostID] = sessions
+        if !workspaces.contains(result.cwd) { workspaces.insert(result.cwd, at: 0) }
+        onListSync?()
+    }
+
     @discardableResult
     func setSessionArchived(_ session: AgentSession, archived: Bool) async -> Bool {
         let client = self.client

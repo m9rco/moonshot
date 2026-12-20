@@ -15,6 +15,71 @@ final class HostStateTests: XCTestCase {
         )
     }
 
+    func testMoveKeepsDraftAndBindingAndRejectsOlderSnapshot() async throws {
+        let profile = host(), first = session("Before")
+        let store = AppStore(boundTo: profile, catalog: AppStore(prepareDevice: false))
+        store.activeHost = profile
+        store.connectionState = .connected(latencyMs: 1, route: .lan("loopback"))
+        store.sessions = [first]
+        store.activeSession = first
+        let draft = store.draft(for: first)
+        draft.text = "Unsent"
+        var moved = first
+        moved.cwd = "/other/Photo Library"
+        await store.updateSessionList(archived: false) { _ in
+            try await store.performMove(first, to: moved.cwd, on: profile.id) { moved }
+            return [first]
+        }
+        XCTAssertEqual(store.sessions, [moved])
+        XCTAssertEqual(store.activeSession, moved)
+        XCTAssertEqual(store.draft(for: moved).text, "Unsent")
+        XCTAssertTrue(store.workspaces.contains(moved.cwd))
+        do {
+            try await store.performMove(first, to: "/unexpected", on: profile.id) {
+                XCTFail("A stale move must not leave the phone")
+                return moved
+            }
+            XCTFail("Missing stale-path rejection")
+        } catch {}
+    }
+
+    func testMoveDoesNotApplyUnconfirmedOrDisconnectedReplies() async {
+        let profile = host(), original = session("Original")
+        let store = AppStore(boundTo: profile, catalog: AppStore(prepareDevice: false))
+        store.activeHost = profile
+        store.connectionState = .connected(latencyMs: 1, route: .lan("loopback"))
+        store.sessions = [original]
+        for pass in 0...3 {
+            do {
+                try await store.performMove(original, to: "/new", on: pass == 0 ? UUID() : profile.id) {
+                    if pass == 0 { XCTFail("Host mismatch") }
+                    if pass == 1 { throw URLError(.cannotConnectToHost) }
+                    if pass == 2 { return original }
+                    store.disconnect()
+                    var changed = original
+                    changed.cwd = "/new"
+                    return changed
+                }
+                XCTFail("Unverified response accepted")
+            } catch {}
+            XCTAssertEqual(store.sessions, pass == 3 ? [] : [original])
+            XCTAssertTrue(store.workspaces.isEmpty)
+        }
+    }
+
+    func testMoveRequiresIdleNativeSession() {
+        var value = session("Ready")
+        XCTAssertNil(value.moveRestriction)
+        value.queuedCount = 1
+        XCTAssertNotNil(value.moveRestriction)
+        value.queuedCount = 0
+        for state in [SessionStatus.running, .waitingInput] {
+            value.status = state
+            XCTAssertNotNil(value.moveRestriction)
+        }
+        XCTAssertNotNil(session("Archived", archived: true).moveRestriction)
+    }
+
     func testSessionSettingsAreScopedToHostEvenForMatchingSessionIDs() {
         let store = AppStore(prepareDevice: false)
         let first = host()

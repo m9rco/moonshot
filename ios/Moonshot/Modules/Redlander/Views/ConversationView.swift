@@ -28,6 +28,7 @@ struct ConversationView: View {
     @State private var initialAnchor: String?
     @State private var opened = 0
     @State private var review: HostTask?
+    @State private var moving: HostTask?
     @State private var didInitialScroll = false
     @State private var showInspectorSheet = false
     @State private var showWorkspaceExplorer = false
@@ -161,6 +162,12 @@ struct ConversationView: View {
                     .id(session.sessionListID)
             }
         }
+        .sheet(item: $moving) { row in
+            MoveSessionSheet(host: row.host, session: row.session) {
+                liveGitStatus = nil
+                Task { await refreshGitBadge(cwd: session.cwd) }
+            }
+        }
         .sheet(item: $review) { target in
             TaskReviewView(row: target, store: store, insideConversation: true) { _ in review = nil }
         }
@@ -235,6 +242,13 @@ struct ConversationView: View {
                                 workspaceInitialTab = .git
                                 showWorkspaceExplorer = true
                             } label: { Label("\(git.branch) · \(git.files.count) 项变更", systemImage: "arrow.triangle.branch") }
+                        }
+                        if !session.archived, let host = store.activeHost {
+                            Button {
+                                moving = HostTask(host: host, session: session, online: true)
+                            } label: { Label("迁移目录", systemImage: "folder") }
+                            .disabled(!store.connectionState.isConnected)
+                            .accessibilityIdentifier("session.move")
                         }
                         if !session.cwd.isEmpty {
                             Button {
@@ -398,14 +412,14 @@ struct ConversationView: View {
         guard !Task.isCancelled, store.conversationOwner == reading.owner,
               store.activeSession?.sessionListID == target.sessionListID else { return }
         opened += 1
-        await refreshGitBadge(cwd: target.cwd)
+        await refreshGitBadge(cwd: session.cwd)
     }
 
     private func refreshGitBadge(cwd: String) async {
         guard !cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               store.connectionState.isConnected
         else { return }
-        if let st = try? await store.fetchGitStatus(cwd: cwd) {
+        if let st = try? await store.fetchGitStatus(cwd: cwd), session.cwd == cwd {
             liveGitStatus = st
         }
     }

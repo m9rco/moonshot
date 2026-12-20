@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 
 AGENT = Path(__file__).resolve().parents[1] / "target/debug/redlander-agent"
+MOVE_PROJECT = "Photo Library"
 HOSTS = {
     "home": ("家里", "Backup", "检查家庭备份", "备份清单，正在比对文件。", "整理相册", "相册已整理，保留了全部原片。"),
     "office": ("办公室", "Orbit", "审阅合并请求", "合并请求，正在核对测试。", "生成周报", "周报已完成，汇总了本周的三项改动。"),
@@ -46,6 +47,9 @@ def seed(home):
         ("shared", title, name + "已检查" + progress, "running", 5),
         ("result", done, result, "completed", 300),
     ]
+    if home.name == "home" and os.environ.get("MOONSHOT_QA_MOVE") == "1":
+        (cwd.parent / MOVE_PROJECT).mkdir()
+        rows.append(("library", "清点原片", "原片清单已生成。", "completed", 360))
     if home.name == "office":
         rows.append(("plan", "确认上线计划", "办公室准备分两批上线，第一批先验证测试环境。", "completed", 1))
     if home.name == "server":
@@ -64,8 +68,9 @@ def seed(home):
         """)
         for sid, heading, body, state, age in rows:
             ts = now - age
+            directory = cwd.parent / MOVE_PROJECT if sid == "library" else cwd
             db.execute("INSERT INTO threads (id,title,preview,cwd,updated_at_ms) VALUES (?,?,?,?,?)",
-                       (sid, heading, body, str(cwd), ts * 1000))
+                       (sid, heading, body, str(directory), ts * 1000))
             db.execute("INSERT INTO history.thread_turns VALUES (?,?,?,?)",
                        (sid, state, ts - 10, None if state == "running" else ts))
             append(db, sid, "userMessage", heading, ts * 1000 - 1000)
@@ -111,8 +116,20 @@ def fake_codex(home, args):
         print("codex-cli 0.0.0-qa")
     elif (len(args) >= 5 and args[:2] == ["exec", "resume"] and args[-3] == "--"
           and (home.parent / "qa").exists()):
+        root = home.parent.parent
+        verify_move = (root / "move.ready").exists()
+        if verify_move:
+            if home.name != "home" or args[-2:] != ["result", "Check42"]:
+                sys.exit("Unexpected session or prompt in workspace move test")
+            with closing(database(home)) as db:
+                row = db.execute("SELECT cwd FROM threads WHERE id = 'result'").fetchone()
+            target = home / "projects" / MOVE_PROJECT
+            if not row or Path(row[0]).resolve() != target.resolve() or Path.cwd() != target.resolve():
+                sys.exit("Session and resumed process must both use the new workspace")
         item = finish(home, args[-2], args[-1])
-        (home.parent.parent / f"{home.name}.replied").touch()
+        (root / f"{home.name}.replied").touch()
+        if verify_move:
+            (root / "move.verified").touch()
         print(json.dumps(dict(type="item.completed", item=item)))
         print(json.dumps(dict(type="turn.completed")))
     else:
@@ -163,11 +180,15 @@ def serve(root, data):
     live = {}
     (data / "qa").touch()
     try:
-        for key in HOSTS:
+        move = os.environ.get("MOONSHOT_QA_MOVE") == "1"
+        for key in (["home"] if move else HOSTS):
             live[key] = launch(data / key)
             write_invite(data / key, root / f"{key}.invite", live[key])
+        if move:
+            (root / "move.ready").touch()
         (root / "ready").touch()
-        print("Ready on loopback. Pair home, office and server within 10 minutes.", flush=True)
+        names = "home" if move else "home, office and server"
+        print(f"Ready on loopback. Pair {names} within 10 minutes.", flush=True)
         while live and not (root / "stop").exists():
             for key in list(live):
                 if (root / f"{key}.stop").exists():
@@ -185,6 +206,7 @@ def serve(root, data):
             time.sleep(0.2)
     finally:
         (root / "ready").unlink(missing_ok=True)
+        (root / "move.ready").unlink(missing_ok=True)
         for process in live.values():
             stop(process)
         for key in HOSTS:

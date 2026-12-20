@@ -11,9 +11,9 @@ use redlander_core::{
     protocol::{
         AgentInteraction, AgentKind, FileChunkParams, FileReadParams, GitDiffParams,
         GitStatusParams, SessionArchiveParams, SessionCreateParams, SessionDetail,
-        SessionGetParams, SessionListParams, SessionQueueRemoveParams, SessionReplyParams,
-        SessionSendParams, SessionStatus, SessionStreamEvent, SessionTargetParams, TaskStep,
-        TranscriptEntry, WireEnvelope,
+        SessionGetParams, SessionListParams, SessionMoveParams, SessionQueueRemoveParams,
+        SessionReplyParams, SessionSendParams, SessionStatus, SessionStreamEvent,
+        SessionTargetParams, TaskStep, TranscriptEntry, WireEnvelope,
     },
 };
 use serde_json::{Value, json};
@@ -404,6 +404,7 @@ async fn dispatch(
                     "file_chunk",
                     "thumbnails",
                     "session_archive",
+                    "session_move",
                     "session_reply",
                     "git_inspector"
                 ],
@@ -594,6 +595,16 @@ async fn dispatch(
                     st.change_sig = 0;
                 }
                 Ok(serde_json::to_value(res)?)
+            }
+
+            "session.move" => {
+                let p: SessionMoveParams = serde_json::from_value(params)?;
+                let key = (p.agent, p.session_id.clone());
+                let session = manager.move_session(p).await?;
+                if let Some(st) = poll_seen.lock().await.get_mut(&key) {
+                    st.change_sig = 0;
+                }
+                Ok(json!({ "session": session }))
             }
 
             "session.set_archived" => {

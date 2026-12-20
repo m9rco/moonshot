@@ -24,6 +24,27 @@ test -f "$QA/ready" && TEST_RUNNER_MOONSHOT_QA_DIR="$QA" \
 
 测试自动配对三台主机、选择同步范围、核对来源并触发模拟回复、任务完成、失败和断线。测试结束后，回到脚本所在的终端按 Ctrl+C 停止服务。请勿公开带配对信息的测试日志。
 
+### 目录折叠与迁移
+
+使用另一个空目录和未配对的模拟器运行[工作区测试](../ios/MoonshotUITests/WorkspaceMoveTests.swift)。先启动专用测试服务，仅模拟「家里」。
+
+```sh
+QA=$(mktemp -d /tmp/moonshot-lab-XXXXXX)
+echo "$QA"
+MOONSHOT_QA_MOVE=1 python3 scripts/moonshot-multihost.py "$QA"
+```
+
+另开终端，将 `QA` 设为新输出的目录。测试会折叠 `Backup`，重启后再展开，把「整理相册」移入已折叠的 `Photo Library`，再重启并核对历史消息。模拟 Codex 仅在原会话的数据库目录和子进程实际工作目录均为目标目录，且收到固定文本 `Check42` 时生成 `move.verified`。
+
+```sh
+test -f "$QA/move.ready" && TEST_RUNNER_MOONSHOT_QA_MOVE_DIR="$QA" \
+  xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO -only-testing:MoonshotUITests/WorkspaceMoveTests test
+```
+
+可在 xcresult 中查看 `folded`、`moveform`、`moved` 三张截图。结束后在服务终端按 Ctrl+C 清理测试数据。
+
 ### 灵动岛与通知栏
 
 选用支持灵动岛的独立 iPhone 模拟器，在上面的 xcodebuild 前同时设置 `TEST_RUNNER_MOONSHOT_QA_SYSTEM_UI=1`。测试会在这台测试模拟器上允许本地通知，进入主屏、长按灵动岛、下拉通知中心，再轻点回到任务中心。另设 `TEST_RUNNER_MOONSHOT_QA_STALENESS=1` 会多等 125 秒并截取过期状态。收到家里的结果通知后，轻点横幅应打开家里的任务详情。可在 xcresult 中查看 `island`、`expanded`、`lock`、`stale`、`banner`、`target` 附件。系统界面使用简体中文或英文，保持模拟器解锁。

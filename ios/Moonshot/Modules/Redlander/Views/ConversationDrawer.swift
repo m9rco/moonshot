@@ -35,9 +35,11 @@ struct ConversationDrawer: View {
             if !snapshot.attention.isEmpty {
               section("进行中与待处理", sessions: snapshot.attention)
             }
-            if grouped {
+            if grouped, let hostID = worker.hostBinding {
               ForEach(snapshot.groups) { group in
-                section(group.label, sessions: group.sessions)
+                WorkspaceSessionSection(group, hostID: hostID, searching: snapshot.hasSearch, location: .drawer) {
+                  rows(group.sessions)
+                }
               }
             } else if !snapshot.remaining.isEmpty {
               section("最近会话", sessions: snapshot.remaining)
@@ -69,6 +71,10 @@ struct ConversationDrawer: View {
       .lineLimit(1).truncationMode(.middle)
       .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 4)
       .accessibilityAddTraits(.isHeader)
+    rows(sessions)
+  }
+
+  @ViewBuilder private func rows(_ sessions: [AgentSession]) -> some View {
     ForEach(sessions, id: \.sessionListID) { target in
       let current = target.sessionListID == worker.activeSession?.sessionListID
       Button { choose(.select(target.sessionListID)) } label: {

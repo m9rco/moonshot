@@ -4,6 +4,7 @@ pub mod agv;
 pub mod codebuddy;
 pub mod codex;
 mod reply;
+mod workspace;
 
 use crate::config::{config_root, current_user, default_host_name, home_dir, std_command};
 use anyhow::{Context, Result, bail};
@@ -36,6 +37,7 @@ pub struct AgentManager {
     overview_cache: Mutex<Option<(Instant, HostOverview)>>,
     workspaces_cache: Mutex<Option<(Instant, Vec<String>)>>,
     replies: reply::Replies,
+    operations: workspace::Operations,
 }
 
 impl AgentManager {
@@ -64,6 +66,7 @@ impl AgentManager {
             overview_cache: Mutex::new(None),
             workspaces_cache: Mutex::new(None),
             replies: reply::Replies::default(),
+            operations: workspace::Operations::default(),
         });
         if !pending_keys.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
             for (agent, sid) in pending_keys {
@@ -294,6 +297,7 @@ impl AgentManager {
         session_id: &str,
         archived: bool,
     ) -> Result<bool> {
+        let _operation = self.operations.lock(agent, session_id).await;
         let sid = session_id.to_owned();
         let native_updated = match agent {
             AgentKind::Codex => {
@@ -554,6 +558,7 @@ impl AgentManager {
         session_id: &str,
         queue_id: &str,
     ) -> Result<SessionRunResult> {
+        let _operation = self.operations.lock(agent, session_id).await;
         // 1. Check Codex native queue (`~/.codex/queue_1.sqlite`) first.
         if agent == AgentKind::Codex {
             let sid_clone = session_id.to_owned();
@@ -633,6 +638,7 @@ impl AgentManager {
             let mut ticker = tokio::time::interval(Duration::from_secs(2));
             loop {
                 ticker.tick().await;
+                let _operation = mgr.operations.lock(agent, &session_id).await;
                 let has_items = mgr
                     .prompt_queues
                     .lock()
@@ -683,6 +689,7 @@ impl AgentManager {
     }
 
     async fn drain_next_after_run(self: &Arc<Self>, agent: AgentKind, session_id: String) {
+        let _operation = self.operations.lock(agent, &session_id).await;
         // 1. For Codex sessions owned by Redlander (`codex exec`), drain the head item from
         // Codex's native `queue_1.sqlite` only if Codex Desktop hasn't taken ownership.
         if agent == AgentKind::Codex && !codex::has_active_writer_lock(&session_id) {
@@ -991,6 +998,9 @@ impl AgentManager {
             !prompt.is_empty() || !params.attachments.is_empty(),
             "prompt and attachments cannot both be empty"
         );
+
+        let _operation = self.operations.lock(params.agent, &params.session_id).await;
+        self.check_send_workspace(&params).await?;
 
         match params.agent {
             // 1. Codex: ALWAYS use Codex's native `queue_1.sqlite` (`thread/queue/add`) whenever

@@ -570,38 +570,34 @@ struct WorkBuddyDbMeta {
 fn load_workbuddy_db_sessions(
     limit: usize,
     include_archived: bool,
+    ids: &[&str],
 ) -> HashMap<String, WorkBuddyDbMeta> {
-    let mut map = HashMap::new();
     let Ok(wb) = workbuddy_home() else {
-        return map;
+        return HashMap::new();
     };
     let db = wb.join("workbuddy.db");
-    if !db.is_file() {
-        return map;
-    }
     let Ok(conn) = open_ro(&db) else {
-        return map;
+        return HashMap::new();
     };
+    workbuddy_metadata(&conn, limit, include_archived, ids)
+}
 
-    let sql = if include_archived {
-        "
-        SELECT s.id,
-               COALESCE(s.cwd, ''),
-               COALESCE(NULLIF(s.custom_title, ''), NULLIF(s.title, ''), ''),
-               COALESCE(s.status, ''),
-               s.model,
-               COALESCE(s.last_activity_at, s.updated_at, 0),
-               s.context_window,
-               u.used,
-               u.size,
-               u.credit_json,
-               COALESCE(s.deleted_at, 0)
-        FROM sessions s
-        LEFT JOIN session_usage u ON u.session_id = s.id
-        ORDER BY COALESCE(s.last_activity_at, s.updated_at, 0) DESC
-        LIMIT ?1
-        "
+/// Include every requested transcript, even if its DB row predates the recent
+/// window. A directory change deliberately leaves the last activity time intact.
+fn workbuddy_metadata(
+    conn: &Connection,
+    limit: usize,
+    include_archived: bool,
+    ids: &[&str],
+) -> HashMap<String, WorkBuddyDbMeta> {
+    let mut map = HashMap::new();
+    let placeholders = vec!["?"; ids.len()].join(",");
+    let visibility = if include_archived {
+        ""
     } else {
+        "WHERE COALESCE(deleted_at, 0) <= 0"
+    };
+    let sql = format!(
         "
         SELECT s.id,
                COALESCE(s.cwd, ''),
@@ -616,15 +612,15 @@ fn load_workbuddy_db_sessions(
                COALESCE(s.deleted_at, 0)
         FROM sessions s
         LEFT JOIN session_usage u ON u.session_id = s.id
-        WHERE s.deleted_at IS NULL OR s.deleted_at <= 0
-        ORDER BY COALESCE(s.last_activity_at, s.updated_at, 0) DESC
-        LIMIT ?1
+        WHERE s.id IN ({placeholders})
+           OR s.id IN (SELECT id FROM sessions {visibility}
+                       ORDER BY COALESCE(last_activity_at, updated_at, 0) DESC LIMIT {limit})
         "
-    };
-    let Ok(mut stmt) = conn.prepare(sql) else {
+    );
+    let Ok(mut stmt) = conn.prepare(&sql) else {
         return map;
     };
-    let Ok(rows) = stmt.query_map([limit as i64], |row| {
+    let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(ids), |row| {
         let id: String = row.get(0)?;
         let cwd: String = row.get(1)?;
         let title: String = row.get(2)?;
@@ -949,6 +945,53 @@ fn extract_cb_content(v: &Value) -> String {
 
 #[cfg(test)]
 #[test]
+fn move_workspace_uses_workbuddy_metadata_over_old_jsonl() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE sessions(id TEXT, cwd TEXT, status TEXT, deleted_at INTEGER, updated_at INTEGER,
+             title TEXT DEFAULT 'Title', custom_title TEXT, model TEXT, last_activity_at INTEGER, context_window INTEGER);
+         CREATE TABLE session_usage(session_id TEXT, used INTEGER, size INTEGER, credit_json TEXT);
+         INSERT INTO sessions(id,cwd,status,deleted_at,updated_at) VALUES
+             ('one','/old','idle',NULL,10), ('other','/old','idle',0,40),
+             ('archived','/old','idle',123,60), ('busy','/old','working',NULL,13),
+             ('clash','/old','idle',0,15), ('clash','/other','idle',0,16);",
+    )?;
+    let target = "/项目/John's app";
+    update_workspace(&db, "one", "/old", target)?;
+    for id in ["one", "missing", "archived", "busy", "clash"] {
+        assert!(update_workspace(&db, id, "/old", "/new").is_err());
+    }
+    assert_eq!(db.total_changes(), 7);
+    assert!(workbuddy_metadata(&db, 1, true, &[]).contains_key("archived"));
+    assert_eq!(workbuddy_metadata(&db, 1, false, &[])["other"].cwd, "/old");
+    let rows = workbuddy_metadata(&db, 1, false, &["one"]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows["other"].cwd, "/old");
+    assert_eq!(rows["one"].cwd, target);
+    assert_eq!(rows["one"].updated_at_ms, 10);
+    let detail = workbuddy_metadata(&db, 0, true, &["one"]);
+    let entry = SessionFileEntry {
+        path: std::env::temp_dir().join(format!("{}.jsonl", uuid::Uuid::new_v4())),
+        mtime_ms: 10,
+        is_workbuddy: true,
+    };
+    let raw =
+        r#"{"type":"message","role":"user","content":"Hello","cwd":"/old","sessionId":"one"}"#;
+    fs::write(&entry.path, raw)?;
+    let session = summarize_session_file(&entry, &HashSet::new(), detail.get("one"), true);
+    fs::remove_file(&entry.path)?;
+    let session = session.unwrap();
+    assert_eq!(session.id, "one");
+    assert_eq!(session.cwd, target);
+    assert_eq!(session.preview, "Hello");
+    db.execute("DROP TABLE session_usage", [])?;
+    assert!(update_workspace(&db, "one", target, "/another").is_err());
+    assert_eq!(db.total_changes(), 7);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn task_summary_respects_the_last_displayed_codebuddy_entry() {
     let path = std::env::temp_dir().join(format!("review-{}.jsonl", uuid::Uuid::new_v4()));
     let file = SessionFileEntry {
@@ -974,18 +1017,24 @@ fn task_summary_respects_the_last_displayed_codebuddy_entry() {
 pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSession>> {
     let controllable = resolve_binary("codebuddy").is_some();
     let running_ids = active_ps_session_ids();
-    // Always load all rows so JSONL files whose WorkBuddy row is soft-deleted are properly marked archived.
-    let wb_meta_map = load_workbuddy_db_sessions(limit.saturating_mul(3).max(80), true);
-    let files = find_all_session_files();
+    let mut files = find_all_session_files();
+    files.truncate(limit.saturating_mul(4).max(120));
+    let ids: Vec<_> = files
+        .iter()
+        .filter(|f| f.is_workbuddy)
+        .filter_map(|f| f.path.file_stem()?.to_str())
+        .collect();
+    let wb_meta_map =
+        load_workbuddy_db_sessions(limit.saturating_mul(3).max(80), include_archived, &ids);
 
     let mut by_id: HashMap<String, AgentSession> = HashMap::new();
-    for file_entry in files.into_iter().take(limit.saturating_mul(4).max(120)) {
+    for file_entry in files {
         let stem = file_entry
             .path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let wb_meta = wb_meta_map.get(stem);
+        let wb_meta = wb_meta_map.get(stem).filter(|_| file_entry.is_workbuddy);
         if let Some(sess) = summarize_session_file(&file_entry, &running_ids, wb_meta, controllable)
         {
             if sess.archived && !include_archived {
@@ -1042,6 +1091,54 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
     Ok(out)
 }
 
+pub fn move_workspace(session_id: &str, expected_cwd: &str, destination: &str) -> Result<()> {
+    let files = find_all_session_files();
+    let mut matching = files
+        .iter()
+        .filter(|entry| entry.path.file_stem().and_then(|stem| stem.to_str()) == Some(session_id));
+    if let Some(entry) = matching.next() {
+        anyhow::ensure!(
+            entry.is_workbuddy && matching.next().is_none(),
+            "仅文件或同名冲突的 CodeBuddy 会话不支持迁移"
+        );
+    }
+    let db = workbuddy_home()?.join("workbuddy.db");
+    let conn = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .context("无法打开 WorkBuddy 数据库，仅文件会话不支持迁移")?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))?;
+    update_workspace(&conn, session_id, expected_cwd, destination)
+}
+
+fn update_workspace(
+    conn: &Connection,
+    session_id: &str,
+    expected_cwd: &str,
+    destination: &str,
+) -> Result<()> {
+    // An incompatible DB schema can cause the reader to fall back to JSONL.
+    // Only write if the same reader that serves the phone can retrieve this row.
+    anyhow::ensure!(
+        workbuddy_metadata(conn, 0, true, &[session_id]).contains_key(session_id),
+        "无法从 WorkBuddy 数据库读取会话，仅文件会话或旧版数据库不支持迁移"
+    );
+    let changed = conn.execute(
+        "UPDATE sessions SET cwd = ?1
+         WHERE id = ?2 COLLATE BINARY AND COALESCE(cwd, '') = ?3 COLLATE BINARY
+           AND COALESCE(deleted_at, 0) <= 0
+           AND LOWER(COALESCE(status, '')) NOT IN ('working','running','in_progress')
+           AND (SELECT COUNT(*) FROM sessions WHERE id = ?2 COLLATE BINARY) = 1",
+        [destination, session_id, expected_cwd],
+    )?;
+    anyhow::ensure!(
+        changed == 1,
+        "WorkBuddy 会话不存在、已归档、正在运行或目录有变，请刷新后重试"
+    );
+    Ok(())
+}
+
 /// Archive or restore a WorkBuddy session by toggling `deleted_at` in `~/.workbuddy/workbuddy.db`.
 pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
     let Ok(wb) = workbuddy_home() else {
@@ -1081,10 +1178,13 @@ fn find_session_file(session_id: &str) -> Option<SessionFileEntry> {
 pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
     let controllable = resolve_binary("codebuddy").is_some();
     let running_ids = active_ps_session_ids();
-    let wb_meta_map = load_workbuddy_db_sessions(200, true);
-    let wb_meta = wb_meta_map.get(session_id);
+    let wb_meta_map = load_workbuddy_db_sessions(0, true, &[session_id]);
+    let file = find_session_file(session_id);
+    let wb_meta = wb_meta_map
+        .get(session_id)
+        .filter(|_| file.as_ref().is_none_or(|f| f.is_workbuddy));
 
-    let Some(file_entry) = find_session_file(session_id) else {
+    let Some(file_entry) = file else {
         if let Some(meta) = wb_meta {
             let clean_model = meta.model.as_deref().map(normalize_cli_model);
             return Ok(SessionDetail {
@@ -1680,7 +1780,7 @@ pub fn spawn_run(
     if let Some(sid) = session_id {
         if let Some(f) = find_session_file(sid) {
             use_workbuddy_dir = f.is_workbuddy;
-        } else if load_workbuddy_db_sessions(200, true).contains_key(sid) {
+        } else if load_workbuddy_db_sessions(0, true, &[sid]).contains_key(sid) {
             use_workbuddy_dir = true;
         }
         if let Ok(detail) = get_session(sid, 1) {
@@ -1751,7 +1851,8 @@ pub fn spawn_run(
         cmd.args(["--resume", id]);
     }
 
-    if !cwd.trim().is_empty() && Path::new(cwd).is_dir() {
+    if !cwd.trim().is_empty() {
+        anyhow::ensure!(Path::new(cwd).is_dir(), "工作目录不存在或不可访问");
         cmd.current_dir(cwd);
     }
 

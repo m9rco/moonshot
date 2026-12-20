@@ -544,6 +544,39 @@ pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
     Ok(updated > 0)
 }
 
+/// Change only the native thread's workspace. Rollouts and history stay in place.
+pub fn move_workspace(session_id: &str, expected_cwd: &str, destination: &str) -> Result<()> {
+    let db = codex_home()?.join("state_5.sqlite");
+    let conn = Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .context("无法打开 Codex 会话数据库，只有索引文件的会话不支持迁移")?;
+    conn.busy_timeout(Duration::from_secs(2))?;
+    update_workspace(&conn, session_id, expected_cwd, destination)
+}
+
+fn update_workspace(
+    conn: &Connection,
+    session_id: &str,
+    expected_cwd: &str,
+    destination: &str,
+) -> Result<()> {
+    // Check identity, source and archive state in the write itself, even on older
+    // stores that might not enforce uniqueness on the thread ID.
+    let changed = conn.execute(
+        "UPDATE threads SET cwd = ?1
+         WHERE id = ?2 COLLATE BINARY AND cwd = ?3 COLLATE BINARY AND archived = 0
+           AND (SELECT COUNT(*) FROM threads WHERE id = ?2 COLLATE BINARY) = 1",
+        [destination, session_id, expected_cwd],
+    )?;
+    anyhow::ensure!(
+        changed == 1,
+        "Codex 会话不存在、已归档、存在冲突或工作目录已变更，请刷新后重试"
+    );
+    Ok(())
+}
+
 // Only the newest turn is authoritative. Older unfinished turns can remain
 // after a crash, even when the latest turn has completed or failed.
 fn refresh_turn_status(conn: &Connection, sessions: &mut [AgentSession]) {
@@ -2143,7 +2176,8 @@ pub fn spawn_run(
         cmd.arg(prompt);
     }
 
-    if !cwd.trim().is_empty() && Path::new(cwd).is_dir() {
+    if !cwd.trim().is_empty() {
+        anyhow::ensure!(Path::new(cwd).is_dir(), "工作目录不存在或不可访问");
         cmd.current_dir(cwd);
     }
 
@@ -2502,6 +2536,37 @@ pub fn truncate_str(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_workspace_checks_identity_and_preserves_codex_history() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT, cwd TEXT, archived INTEGER, updated_at INTEGER, rollout_path TEXT);
+             INSERT INTO threads VALUES
+                ('one','/old',0,10,'session.jsonl'),('other','/old',0,11,'other.jsonl'),
+                ('archived','/old',1,12,'archive.jsonl'),('clash','/old',0,13,'a.jsonl'),
+                ('clash','/different',0,14,'b.jsonl');",
+        )?;
+        let target = "/项目/John's app";
+        update_workspace(&db, "one", "/old", target)?;
+        for id in ["one", "missing", "archived", "clash", "' OR 1=1 --"] {
+            assert!(update_workspace(&db, id, "/old", "/new").is_err());
+        }
+        assert_eq!(db.total_changes(), 6);
+        let row = db.query_row(
+            "SELECT cwd, updated_at, rollout_path FROM threads WHERE id = 'one'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        assert_eq!(row, (target.into(), 10, "session.jsonl".into()));
+        Ok(())
+    }
 
     #[test]
     fn task_summary_tracks_newest_turn_unanswered_questions_and_final_reply() {

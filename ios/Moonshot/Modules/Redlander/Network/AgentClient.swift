@@ -701,6 +701,19 @@ actor AgentClient {
         return resp.sessions
     }
 
+    func moveSession(_ session: AgentSession, to destination: String) async throws -> AgentSession {
+        struct Response: Decodable { let session: AgentSession }
+        do {
+            let reply: Response = try await callDecoded(method: "session.move", params: [
+                "agent": session.agent.rawValue, "session_id": session.id,
+                "expected_cwd": session.cwd, "destination": destination
+            ])
+            return reply.session
+        } catch AgentClientError.rpcError(let message) where message.contains("unknown RPC method") {
+            throw AgentClientError.rpcError("这台主机尚不支持迁移目录，请更新 redlander-agent 后重试。")
+        }
+    }
+
     func setSessionArchived(agent: AgentKind, sessionId: String, archived: Bool) async throws -> Bool {
         struct Resp: Decodable { let archived: Bool }
         let resp: Resp = try await callDecoded(
