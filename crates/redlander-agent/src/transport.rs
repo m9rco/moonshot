@@ -15,7 +15,11 @@ use redlander_core::{
     protocol::WireEnvelope,
     websocket,
 };
-use std::{net::UdpSocket, sync::Arc, time::Duration};
+use std::{
+    net::{SocketAddr, UdpSocket},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     net::TcpListener,
     sync::Mutex,
@@ -280,7 +284,6 @@ pub async fn serve_lan(listen: &str, name: Option<String>, enable_pair: bool) ->
     let listener = TcpListener::bind(listen).await?;
     let local_addr = listener.local_addr()?;
 
-    let lan_ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
     let host_info = HostInfo {
         name: name.unwrap_or_else(default_host_name),
         user: current_user(),
@@ -289,7 +292,7 @@ pub async fn serve_lan(listen: &str, name: Option<String>, enable_pair: bool) ->
 
     let active_pair_code: Arc<Mutex<Option<(String, u64)>>> = if enable_pair {
         let code = pairing::random_secret_hex();
-        let ws_base = format!("ws://{lan_ip}:{}", local_addr.port());
+        let ws_base = lan_base_url(local_addr);
         let link = pairing::lan_link(&ws_base, &code, &host_info);
         println!("\n=== Redlander Direct LAN Mode ===");
         println!("Listening:   ws://{}", local_addr);
@@ -443,8 +446,32 @@ pub async fn probe_endpoint(
     }
 }
 
+fn lan_base_url(bound: SocketAddr) -> String {
+    // A specific --listen address must not advertise a different interface.
+    if !bound.ip().is_unspecified() {
+        return format!("ws://{bound}");
+    }
+    let host = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".into());
+    format!("ws://{host}:{}", bound.port())
+}
+
 fn detect_lan_ip() -> Option<String> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     Some(socket.local_addr().ok()?.ip().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lan_base_url;
+
+    #[test]
+    fn pairing_link_respects_explicit_listener_and_assigned_port() {
+        for address in ["127.0.0.1:19001", "192.0.2.3:7931", "[::1]:7890"] {
+            assert_eq!(
+                lan_base_url(address.parse().unwrap()),
+                format!("ws://{address}")
+            );
+        }
+    }
 }

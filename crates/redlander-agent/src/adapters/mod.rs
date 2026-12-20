@@ -3,6 +3,7 @@
 pub mod agv;
 pub mod codebuddy;
 pub mod codex;
+mod reply;
 
 use crate::config::{config_root, current_user, default_host_name, home_dir, std_command};
 use anyhow::{Context, Result, bail};
@@ -34,6 +35,7 @@ pub struct AgentManager {
     queue_drainers: Mutex<HashSet<(AgentKind, String)>>,
     overview_cache: Mutex<Option<(Instant, HostOverview)>>,
     workspaces_cache: Mutex<Option<(Instant, Vec<String>)>>,
+    replies: reply::Replies,
 }
 
 impl AgentManager {
@@ -61,6 +63,7 @@ impl AgentManager {
             queue_drainers: Mutex::new(HashSet::new()),
             overview_cache: Mutex::new(None),
             workspaces_cache: Mutex::new(None),
+            replies: reply::Replies::default(),
         });
         if !pending_keys.is_empty() && tokio::runtime::Handle::try_current().is_ok() {
             for (agent, sid) in pending_keys {
@@ -265,8 +268,10 @@ impl AgentManager {
         {
             let cutoff_ms = chrono::Utc::now().timestamp_millis() - (days as i64) * 86_400_000;
             all.retain(|s| {
-                s.status == SessionStatus::Running
-                    || s.queued_count > 0
+                matches!(
+                    s.status,
+                    SessionStatus::Running | SessionStatus::WaitingInput
+                ) || s.queued_count > 0
                     || (include_archived && s.archived)
                     || s.updated_at_ms >= cutoff_ms
             });

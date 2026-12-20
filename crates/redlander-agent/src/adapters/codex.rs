@@ -428,7 +428,11 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
     let home = codex_home()?;
     let state_db = home.join("state_5.sqlite");
     if !state_db.exists() {
-        return list_sessions_from_index(&home.join("session_index.jsonl"), limit);
+        let mut sessions = list_sessions_from_index(&home.join("session_index.jsonl"), limit)?;
+        if let Ok(history) = open_ro(&home.join("thread_history_1.sqlite")) {
+            enrich_history(&history, &mut sessions);
+        }
+        return Ok(sessions);
     }
 
     let controllable = resolve_binary("codex").is_some();
@@ -439,9 +443,6 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
         .collect();
     let conn = open_ro(&state_db)?;
 
-    // Check which threads have an in-progress turn in thread_history_1.sqlite if present,
-    // and read native queued counts from queue_1.sqlite (<0.1ms).
-    let running_threads = load_running_thread_ids(&home.join("thread_history_1.sqlite"));
     let native_queue_counts = load_native_queue_counts(&home);
 
     let sql = if include_archived {
@@ -463,7 +464,6 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
     };
 
     let mut stmt = conn.prepare(sql)?;
-    let now_ms = chrono::Utc::now().timestamp_millis();
     let rows = stmt.query_map([limit as i64], |row| {
         let id: String = row.get(0)?;
         let raw_title: String = row.get(1)?;
@@ -474,14 +474,6 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
         let rollout_path: Option<String> = row.get(6)?;
         let tokens_used: Option<i64> = row.get(7)?;
         let archived: bool = row.get::<_, i64>(8).unwrap_or(0) != 0;
-        let recently_active = running_threads.get(&id).is_some_and(|&turn_started_ms| {
-            now_ms.saturating_sub(updated_at_ms.max(turn_started_ms)) < 600_000
-        });
-        let status = if recently_active {
-            SessionStatus::Running
-        } else {
-            SessionStatus::Idle
-        };
         let title = compact_title(&raw_title, 72);
         let display_title = if title.is_empty() {
             format!("Codex {}", &id[..id.len().min(8)])
@@ -498,7 +490,7 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
             title: display_title,
             preview: compact_title(&raw_preview, 140),
             cwd,
-            status,
+            status: SessionStatus::Idle,
             model,
             updated_at_ms,
             message_count: 0,
@@ -520,16 +512,8 @@ pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSe
     for r in rows {
         out.push(r?);
     }
-    // Enrich currently-running Codex threads with their live latest action (<1ms).
-    let history_db = home.join("thread_history_1.sqlite");
-    if out.iter().any(|s| s.status == SessionStatus::Running)
-        && let Ok(hconn) = open_ro(&history_db)
-    {
-        for s in &mut out {
-            if s.status == SessionStatus::Running {
-                s.live_focus = fetch_latest_thread_action(&hconn, &s.id);
-            }
-        }
+    if let Ok(history) = open_ro(&home.join("thread_history_1.sqlite")) {
+        enrich_history(&history, &mut out);
     }
     Ok(out)
 }
@@ -560,29 +544,99 @@ pub fn set_archived(session_id: &str, archived: bool) -> Result<bool> {
     Ok(updated > 0)
 }
 
-fn load_running_thread_ids(history_db: &Path) -> std::collections::HashMap<String, i64> {
-    let mut map = std::collections::HashMap::new();
-    let Ok(conn) = open_ro(history_db) else {
-        return map;
-    };
-    let cutoff_secs = chrono::Utc::now().timestamp().saturating_sub(1800);
+// Only the newest turn is authoritative. Older unfinished turns can remain
+// after a crash, even when the latest turn has completed or failed.
+fn refresh_turn_status(conn: &Connection, sessions: &mut [AgentSession]) {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT thread_id, MAX(COALESCE(started_at, 0)) FROM thread_turns
-         WHERE status IN ('in_progress', 'running', 'inProgress')
-           AND completed_at IS NULL
-           AND COALESCE(started_at, 0) >= ?1
-         GROUP BY thread_id",
+        "SELECT status, COALESCE(started_at, 0), completed_at IS NULL
+         FROM thread_turns WHERE thread_id = ?1 ORDER BY started_at DESC LIMIT 1",
     ) else {
-        return map;
+        return;
     };
-    if let Ok(rows) = stmt.query_map([cutoff_secs], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-    }) {
-        for (id, started_s) in rows.flatten() {
-            map.insert(id, started_s.saturating_mul(1000));
+    let now = chrono::Utc::now().timestamp_millis();
+    for session in sessions {
+        if let Ok((status, started_s, unfinished)) = stmt.query_row([&session.id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        }) {
+            let start = started_s.saturating_mul(1000);
+            session.status = match status.to_ascii_lowercase().as_str() {
+                "failed" | "error" => SessionStatus::Error,
+                "running" | "in_progress" | "inprogress"
+                    if unfinished
+                        && now.saturating_sub(start) < 1_800_000
+                        && now.saturating_sub(session.updated_at_ms.max(start)) < 600_000 =>
+                {
+                    SessionStatus::Running
+                }
+                _ => SessionStatus::Idle,
+            };
         }
     }
-    map
+}
+
+// Keep list previews and full transcripts on the same visible item types.
+const DISPLAY_TYPES: &str = "item_type IN (
+    '', 'userMessage', 'user_message', 'agentMessage', 'agent_message', 'reasoning',
+    'commandExecution', 'command_execution', 'fileChange', 'file_change', 'mcpToolCall',
+    'mcp_tool_call', 'webSearch', 'web_search', 'collabAgentToolCall', 'subAgentActivity',
+    'sub_agent_activity', 'imageGeneration', 'image_generation', 'imageView', 'image_view',
+    'plan', 'contextCompaction', 'context_compaction', 'sleep'
+)";
+
+// Look at a short tail rather than opening every transcript. Some Codex versions
+// write empty reasoning after the final message. Never scan past a user reply.
+fn enrich_history(conn: &Connection, sessions: &mut [AgentSession]) {
+    refresh_turn_status(conn, sessions);
+    let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT item_id, item_type, created_at_ms,
+                CASE WHEN item_type IN ('', 'agentMessage', 'agent_message', 'plan', 'reasoning')
+                     THEN item_json END
+         FROM thread_items WHERE thread_id = ?1 AND {DISPLAY_TYPES}
+         ORDER BY rollout_ordinal DESC LIMIT 8",
+    )) else {
+        return;
+    };
+    for session in sessions {
+        if session.status == SessionStatus::Running {
+            session.live_focus = fetch_latest_thread_action(conn, &session.id);
+            continue;
+        }
+        if session.status != SessionStatus::Idle {
+            continue;
+        }
+        let Ok(rows) = stmt.query_map([&session.id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        }) else {
+            continue;
+        };
+        for row in rows {
+            let Ok((id, ty, ts, Some(payload))) = row else {
+                break;
+            };
+            let Some(entry) = parse_codex_item(&session.id, &id, &ty, &payload, ts) else {
+                if ty == "reasoning" {
+                    continue;
+                }
+                break;
+            };
+            if entry.kind == EntryKind::Assistant {
+                session.preview = compact_title(&entry.text, 140);
+                if entry.interaction.is_some() {
+                    session.status = SessionStatus::WaitingInput;
+                }
+            }
+            break;
+        }
+    }
 }
 
 fn list_sessions_from_index(path: &Path, limit: usize) -> Result<Vec<AgentSession>> {
@@ -1179,8 +1233,6 @@ fn get_session_meta(home: &Path, session_id: &str) -> Option<AgentSession> {
         .into_iter()
         .filter_map(|m| m.context_window.map(|w| (m.id, w)))
         .collect();
-    let running_threads = load_running_thread_ids(&home.join("thread_history_1.sqlite"));
-    let now_ms = chrono::Utc::now().timestamp_millis();
 
     let sql = "SELECT id, COALESCE(NULLIF(name,''), NULLIF(title,''), NULLIF(preview,''), first_user_message, id) AS display_title,
                       COALESCE(NULLIF(preview,''), first_user_message, title, '') AS preview_text,
@@ -1199,14 +1251,6 @@ fn get_session_meta(home: &Path, session_id: &str) -> Option<AgentSession> {
         let rollout_path: Option<String> = row.get(6)?;
         let tokens_used: Option<i64> = row.get(7)?;
         let archived: bool = row.get::<_, i64>(8).unwrap_or(0) != 0;
-        let recently_active = running_threads.get(&id).is_some_and(|&turn_started_ms| {
-            now_ms.saturating_sub(updated_at_ms.max(turn_started_ms)) < 600_000
-        });
-        let status = if recently_active {
-            SessionStatus::Running
-        } else {
-            SessionStatus::Idle
-        };
         let title = compact_title(&raw_title, 72);
         let display_title = if title.is_empty() {
             format!("Codex {}", &id[..id.len().min(8)])
@@ -1222,7 +1266,7 @@ fn get_session_meta(home: &Path, session_id: &str) -> Option<AgentSession> {
             title: display_title,
             preview: compact_title(&raw_preview, 140),
             cwd,
-            status,
+            status: SessionStatus::Idle,
             model,
             updated_at_ms,
             message_count: 0,
@@ -1269,39 +1313,21 @@ pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
     if history_db.exists()
         && let Ok(conn) = open_ro(&history_db)
     {
+        refresh_turn_status(&conn, std::slice::from_mut(&mut session));
         // Over-fetch displayable item types so empty reasoning items never shrink the page
         // below `limit` and falsely hide the "Load Earlier Messages" control.
         let raw_cap = limit.saturating_mul(2).saturating_add(50);
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT item_id, item_type, item_json, created_at_ms
              FROM (
                  SELECT item_id, item_type, item_json, created_at_ms, rollout_ordinal
                  FROM thread_items
-                 WHERE thread_id = ?1
-                   AND (
-                       item_type = ''
-                       OR item_type IN (
-                           'userMessage', 'user_message',
-                           'agentMessage', 'agent_message',
-                           'reasoning',
-                           'commandExecution', 'command_execution',
-                           'fileChange', 'file_change',
-                           'mcpToolCall', 'mcp_tool_call',
-                           'webSearch', 'web_search',
-                           'collabAgentToolCall',
-                           'subAgentActivity', 'sub_agent_activity',
-                           'imageGeneration', 'image_generation',
-                           'imageView', 'image_view',
-                           'plan',
-                           'contextCompaction', 'context_compaction',
-                           'sleep'
-                       )
-                   )
+                 WHERE thread_id = ?1 AND {DISPLAY_TYPES}
                  ORDER BY rollout_ordinal DESC
                  LIMIT ?2
              )
              ORDER BY rollout_ordinal ASC",
-        )?;
+        ))?;
         let rows = stmt.query_map(rusqlite::params![session_id, raw_cap as i64], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -1351,7 +1377,7 @@ pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
 
     // If the latest entry carries an unanswered question or plan review while idle, mark pending.
     let mut pending_interaction = None;
-    if session.status != SessionStatus::Running
+    if session.status == SessionStatus::Idle
         && let Some(last) = entries.last_mut()
         && let Some(ref mut inter) = last.interaction
     {
@@ -2476,6 +2502,48 @@ pub fn truncate_str(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_summary_tracks_newest_turn_unanswered_questions_and_final_reply() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(r#"
+            CREATE TABLE thread_turns(thread_id TEXT, status TEXT, started_at INTEGER, completed_at INTEGER);
+            CREATE TABLE thread_items(thread_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT,
+                                      created_at_ms INTEGER, rollout_ordinal INTEGER);
+            INSERT INTO thread_turns VALUES
+                ('failure', 'running', unixepoch()-3, NULL), ('failure','failed',unixepoch()-2,unixepoch()-1),
+                ('working', 'inProgress', unixepoch(), NULL), ('result', 'failed', 100, 101),
+                ('result', 'completed', 102, 103);
+            INSERT INTO thread_items VALUES
+                ('failure','a','plan','{"text":"obsolete"}',1,1),
+                ('working','b','plan','{"text":"draft"}',1,1),
+                ('review','c','plan','{"text":"Ready to review"}',1,1),
+                ('review','d','reasoning','{}',2,2),
+                ('review','m','metadata','{}',3,3),
+                ('question','e','agentMessage','{"text":"Which?","questions":[{"title":"Select"}]}',1,1),
+                ('answered','f','plan','{"text":"Old plan"}',1,1),
+                ('answered','g','userMessage','{"text":"Answered"}',2,2),
+                ('result','h','agent_message','{"text":"Final result"}',1,1);
+        "#).unwrap();
+        let mut sessions = [
+            "failure", "working", "review", "question", "answered", "result",
+        ]
+        .map(|id| {
+            serde_json::from_value::<AgentSession>(json!({
+                "id":id,"agent":"codex","title":"Test","preview":"","cwd":"/test",
+                "status":"idle","updated_at_ms":0,"message_count":0,"controllable":true
+            }))
+            .unwrap()
+        });
+        enrich_history(&db, &mut sessions);
+        assert_eq!(sessions[0].status, SessionStatus::Error);
+        assert_eq!(sessions[1].status, SessionStatus::Running);
+        assert_eq!(sessions[2].status, SessionStatus::WaitingInput);
+        assert_eq!(sessions[3].status, SessionStatus::WaitingInput);
+        assert_eq!(sessions[4].status, SessionStatus::Idle);
+        assert_eq!(sessions[5].status, SessionStatus::Idle);
+        assert_eq!(sessions[5].preview, "Final result");
+    }
 
     #[test]
     fn detects_exclusive_writer_lock_file() {

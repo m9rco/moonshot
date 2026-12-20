@@ -634,7 +634,7 @@ pub fn list_sessions(
             // SQLite `conversation_summaries.db` often lags with stale `not_fully_idle = 1`.
             let status = if let Some(m) = rmeta {
                 if m.running {
-                    if has_pending_interaction_fast(&id) {
+                    if has_pending_interaction_fast(&id, true) {
                         SessionStatus::WaitingInput
                     } else {
                         SessionStatus::Running
@@ -645,7 +645,7 @@ pub fn list_sessions(
                     SessionStatus::Idle
                 }
             } else if status_str.contains("RUNNING") || not_fully_idle != 0 {
-                if has_pending_interaction_fast(&id) {
+                if has_pending_interaction_fast(&id, true) {
                     SessionStatus::WaitingInput
                 } else {
                     SessionStatus::Running
@@ -742,7 +742,9 @@ pub fn list_sessions(
             title: compact_title(&display_title, 72),
             preview: compact_title(&m.summary, 140),
             cwd: String::new(),
-            status: if m.running {
+            status: if m.running && has_pending_interaction_fast(id, true) {
+                SessionStatus::WaitingInput
+            } else if m.running {
                 SessionStatus::Running
             } else {
                 SessionStatus::Idle
@@ -766,6 +768,16 @@ pub fn list_sessions(
 
     out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
     out.truncate(limit);
+    // Reviews can also be pending at the end of an otherwise idle turn.
+    // Keep the raw run state in get_session_meta for its desktop-only checks.
+    for session in &mut out {
+        if !session.archived
+            && session.status == SessionStatus::Idle
+            && has_pending_interaction_fast(&session.id, false)
+        {
+            session.status = SessionStatus::WaitingInput;
+        }
+    }
     Ok(out)
 }
 
@@ -1090,7 +1102,7 @@ fn get_session_meta(
             let archived = rmeta.is_some_and(|m| m.archived);
             let status = if let Some(m) = rmeta {
                 if m.running {
-                    if has_pending_interaction_fast(&id) {
+                    if has_pending_interaction_fast(&id, true) {
                         SessionStatus::WaitingInput
                     } else {
                         SessionStatus::Running
@@ -1101,7 +1113,7 @@ fn get_session_meta(
                     SessionStatus::Idle
                 }
             } else if status_str.contains("RUNNING") || not_fully_idle != 0 {
-                if has_pending_interaction_fast(&id) {
+                if has_pending_interaction_fast(&id, true) {
                     SessionStatus::WaitingInput
                 } else {
                     SessionStatus::Running
@@ -1714,13 +1726,20 @@ fn agv_stall_threshold_ms(unreturned: &[(String, Value)]) -> i64 {
 }
 
 /// Fast tail check used by `list_sessions` to flag WaitingInput AGV sessions in <0.1ms.
-fn has_pending_interaction_fast(session_id: &str) -> bool {
+fn has_pending_interaction_fast(session_id: &str, running: bool) -> bool {
     let Ok(path) = transcript_path(session_id) else {
         return false;
     };
     let Some(tail) = read_tail_str(&path, 24 * 1024) else {
         return false;
     };
+    pending_in_tail(&tail, running)
+}
+
+fn pending_in_tail(tail: &str, running: bool) -> bool {
+    if !running && !tail.contains("RequestFeedback") && !tail.contains("ask_question") {
+        return false;
+    }
     let mut last_calls: Vec<(String, Value)> = Vec::new();
     let mut results_after = 0usize;
     let mut last_ts_ms: i64 = 0;
@@ -1759,6 +1778,15 @@ fn has_pending_interaction_fast(session_id: &str) -> bool {
             "GENERIC" => {
                 results_after = results_after.saturating_add(1);
             }
+            "SYSTEM_MESSAGE"
+                if v.get("content")
+                    .and_then(Value::as_str)
+                    .and_then(extract_remote_user_message)
+                    .is_some() =>
+            {
+                last_calls.clear();
+                results_after = 0;
+            }
             "USER_INPUT" => {
                 last_calls.clear();
                 results_after = 0;
@@ -1766,15 +1794,28 @@ fn has_pending_interaction_fast(session_id: &str) -> bool {
             _ => {}
         }
     }
+    if !running
+        && last_calls.iter().any(|(name, args)| {
+            matches!(name.as_str(), "write_file" | "edit_file")
+                && build_agv_artifact_review_interaction(args).is_some()
+        })
+    {
+        return true;
+    }
     if last_calls.len() <= results_after {
         return false;
     }
     let unreturned = &last_calls[results_after..];
-    if unreturned.iter().any(|(n, _)| n == "ask_question") {
+    if unreturned
+        .iter()
+        .any(|(n, args)| n == "ask_question" && build_agv_question_interaction(args).is_some())
+    {
         return true;
     }
     let now_ms = chrono::Utc::now().timestamp_millis();
-    last_ts_ms > 0 && now_ms.saturating_sub(last_ts_ms) >= agv_stall_threshold_ms(unreturned)
+    running
+        && last_ts_ms > 0
+        && now_ms.saturating_sub(last_ts_ms) >= agv_stall_threshold_ms(unreturned)
 }
 
 fn parse_agv_task_steps(args: &Value) -> Vec<TaskStep> {
@@ -2537,6 +2578,21 @@ pub async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_artifact_review_clears_after_user_input() {
+        let plan = r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"write_file","arguments":{"ArtifactMetadata":{"RequestFeedback":true}}}]}
+{"type":"GENERIC","content":"ok"}"#;
+        assert!(pending_in_tail(plan, false));
+        let answered = format!(
+            r#"{plan}
+{{"type":"USER_INPUT","content":"Needs changes"}}"#
+        );
+        assert!(!pending_in_tail(&answered, false));
+        let idle_tool = r#"{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"}],"created_at":"2025-01-01T00:00:00Z"}"#;
+        assert!(!pending_in_tail(idle_tool, false));
+        assert!(pending_in_tail(idle_tool, true));
+    }
 
     fn mk_queue(id: &str, prompt: &str, created_at_ms: i64) -> QueuedPrompt {
         QueuedPrompt {

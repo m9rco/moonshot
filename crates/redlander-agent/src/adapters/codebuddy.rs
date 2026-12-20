@@ -749,6 +749,7 @@ fn summarize_session_file(
         .max(wb_meta.map(|m| m.updated_at_ms).unwrap_or(0));
     let mut count = 0usize;
     let mut context_used: Option<u64> = None;
+    let mut tail_status = SessionStatus::Idle;
 
     for line in sampled_lines {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -813,14 +814,36 @@ fn summarize_session_file(
                 };
                 if !text.is_empty() {
                     count += 1;
+                    tail_status = if role == "assistant"
+                        && matches!(
+                            v.get("status").and_then(Value::as_str),
+                            Some("error" | "failed")
+                        ) {
+                        SessionStatus::Error
+                    } else {
+                        SessionStatus::Idle
+                    };
                     if role == "user" && first_user.is_none() {
                         first_user = Some(text.clone());
                     }
                     last_preview = Some(text);
                 }
             }
-            "function_call" | "function_call_result" => {
+            "function_call" => {
                 count += 1;
+                let name = v.get("name").and_then(Value::as_str).unwrap_or_default();
+                tail_status = if parse_cb_interaction(name, v.get("arguments")).is_some() {
+                    SessionStatus::WaitingInput
+                } else {
+                    SessionStatus::Idle
+                };
+            }
+            "function_call_result" => {
+                count += 1;
+                tail_status = SessionStatus::Idle;
+            }
+            "reasoning" if tail_status != SessionStatus::Idle && !parse_cb_line(&v).is_empty() => {
+                tail_status = SessionStatus::Idle;
             }
             _ => {}
         }
@@ -849,6 +872,11 @@ fn summarize_session_file(
         }
     } else {
         SessionStatus::Idle
+    };
+    let status = if status == SessionStatus::Idle {
+        tail_status
+    } else {
+        status
     };
 
     let clean_model = model.map(|m| normalize_cli_model(&m));
@@ -917,6 +945,30 @@ fn extract_cb_content(v: &Value) -> String {
         return s.trim().to_owned();
     }
     String::new()
+}
+
+#[cfg(test)]
+#[test]
+fn task_summary_respects_the_last_displayed_codebuddy_entry() {
+    let path = std::env::temp_dir().join(format!("review-{}.jsonl", uuid::Uuid::new_v4()));
+    let file = SessionFileEntry {
+        path,
+        mtime_ms: 42,
+        is_workbuddy: false,
+    };
+    let summary = |data: &str| {
+        fs::write(&file.path, data).unwrap();
+        summarize_session_file(&file, &HashSet::new(), None, true)
+            .unwrap()
+            .status
+    };
+    let review = r#"{"type":"function_call","name":"ExitPlanMode","arguments":{"plan":"Draft"}}"#;
+    let reply = r#"{"type":"message","role":"user","content":"Needs work"}"#;
+    let error = r#"{"type":"message","role":"assistant","status":"failed","content":"Failed"}"#;
+    assert_eq!(summary(review), SessionStatus::WaitingInput);
+    assert_eq!(summary(&format!("{review}\n{reply}")), SessionStatus::Idle);
+    assert_eq!(summary(&format!("{reply}\n{error}")), SessionStatus::Error);
+    fs::remove_file(&file.path).unwrap();
 }
 
 pub fn list_sessions(limit: usize, include_archived: bool) -> Result<Vec<AgentSession>> {
@@ -1086,7 +1138,11 @@ pub fn get_session(session_id: &str, limit: usize) -> Result<SessionDetail> {
     }
 
     let mut pending_interaction = None;
-    if session.status != SessionStatus::Running
+    if session.status == SessionStatus::WaitingInput {
+        // The bounded list sample is only a hint. Recheck the complete transcript.
+        session.status = SessionStatus::Idle;
+    }
+    if session.status == SessionStatus::Idle
         && let Some(last) = all_entries.last_mut()
         && let Some(ref mut inter) = last.interaction
     {
@@ -1380,7 +1436,7 @@ fn parse_cb_interaction(name: &str, raw_args: Option<&Value>) -> Option<AgentInt
         let summary = parsed_args
             .as_ref()
             .and_then(|a| a.get("plan").and_then(|x| x.as_str()))
-            .map(|s| compact_title(s, 180));
+            .map(str::to_owned);
         return Some(AgentInteraction {
             kind: "plan_review".into(),
             title: "Plan Ready to Proceed".into(),

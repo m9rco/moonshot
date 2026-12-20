@@ -411,6 +411,19 @@ pub struct SessionSendParams {
     pub attachments: Vec<AttachmentPayload>,
 }
 
+/// An explicit reply to the *same* interaction shown by session.get.
+/// The host supplies the working directory and never accepts permission overrides here.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionReplyParams {
+    pub agent: AgentKind,
+    pub session_id: String,
+    pub prompt: String,
+    pub expected_interaction: AgentInteraction,
+    pub expected_message_count: usize,
+    pub reply_token: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SessionQueueRemoveParams {
     pub agent: AgentKind,

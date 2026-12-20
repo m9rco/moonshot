@@ -11,9 +11,9 @@ use redlander_core::{
     protocol::{
         AgentInteraction, AgentKind, FileChunkParams, FileReadParams, GitDiffParams,
         GitStatusParams, SessionArchiveParams, SessionCreateParams, SessionDetail,
-        SessionGetParams, SessionListParams, SessionQueueRemoveParams, SessionSendParams,
-        SessionStatus, SessionStreamEvent, SessionTargetParams, TaskStep, TranscriptEntry,
-        WireEnvelope,
+        SessionGetParams, SessionListParams, SessionQueueRemoveParams, SessionReplyParams,
+        SessionSendParams, SessionStatus, SessionStreamEvent, SessionTargetParams, TaskStep,
+        TranscriptEntry, WireEnvelope,
     },
 };
 use serde_json::{Value, json};
@@ -404,6 +404,7 @@ async fn dispatch(
                     "file_chunk",
                     "thumbnails",
                     "session_archive",
+                    "session_reply",
                     "git_inspector"
                 ],
             })),
@@ -436,22 +437,37 @@ async fn dispatch(
 
             "session.get" => {
                 let p: SessionGetParams = serde_json::from_value(params)?;
-                let sig = manager
-                    .session_change_signature(p.agent, &p.session_id)
-                    .await;
+                let key = (p.agent, p.session_id.clone());
+                // A one-off task preview must not join the active watcher, nor keep
+                // its polling cadence high after the preview has been dismissed.
+                let sig = if p.subscribe || subscriptions.lock().await.contains(&key) {
+                    Some(
+                        manager
+                            .session_change_signature(p.agent, &p.session_id)
+                            .await,
+                    )
+                } else {
+                    None
+                };
                 let mut detail = manager.get_session(p.agent, &p.session_id, p.limit).await?;
                 if p.subscribe {
-                    subscriptions
-                        .lock()
-                        .await
-                        .insert((p.agent, p.session_id.clone()));
+                    subscriptions.lock().await.insert(key.clone());
                     detail.subscribed = true;
                 }
-                poll_seen.lock().await.insert(
-                    (p.agent, p.session_id),
-                    PollState::from_detail(&detail, sig),
-                );
-                Ok(serde_json::to_value(detail)?)
+                if let Some(sig) = sig
+                    && subscriptions.lock().await.contains(&key)
+                {
+                    poll_seen
+                        .lock()
+                        .await
+                        .insert(key, PollState::from_detail(&detail, sig));
+                }
+                let token = manager.reply_token(&detail);
+                let mut value = serde_json::to_value(detail)?;
+                if let Some(token) = token {
+                    value["reply_token"] = Value::String(token);
+                }
+                Ok(value)
             }
 
             "session.subscribe" => {
@@ -506,6 +522,17 @@ async fn dispatch(
                         task_steps: Vec::new(),
                     },
                 );
+                Ok(serde_json::to_value(res)?)
+            }
+
+            "session.reply" => {
+                let p: SessionReplyParams = serde_json::from_value(params)?;
+                let key = (p.agent, p.session_id.clone());
+                let res = manager.reply(p).await?;
+                // A review from the task center shouldn't subscribe to the whole conversation.
+                if let Some(st) = poll_seen.lock().await.get_mut(&key) {
+                    st.change_sig = 0;
+                }
                 Ok(serde_json::to_value(res)?)
             }
 
