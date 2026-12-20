@@ -1,0 +1,78 @@
+# Moonshot 使用指南
+
+[返回首页](../README.md) · [English](en/workbench.md) · [本机三主机联调](../scripts/moonshot-multihost.md)
+
+## 构建 iOS 客户端
+
+需要装有完整 Xcode 的 Mac、Rust 和 XcodeGen。下列命令从仓库根目录运行，分别构建 iPhone 和 Apple Silicon 模拟器使用的 Rust 终端库。真机部署目标为 iOS 17 或更高版本。
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+  IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --release -p bluelander-mobile --target "$target"
+done
+(cd ios && xcodegen generate)
+open ios/Moonshot.xcodeproj
+```
+
+选择 Moonshot scheme 和目标设备。在模拟器上运行前先安装对应 iOS 运行时。真机安装需为 App 和状态扩展配置自己的签名。工程由 [project.yml](../ios/project.yml) 生成，本机签名配置可放在 Git 忽略的 `ios/LocalSigning.xcconfig` 中。请仅在编译 iOS 静态库时指定 `IPHONEOS_DEPLOYMENT_TARGET`，以免影响主机端构建。
+
+## 配对与同步
+
+1. **启动服务。** 在装有 AI 助手的电脑上运行 `cargo run --locked --release -p redlander-agent -- serve-lan`。默认监听所有 IPv4 接口的 7890 端口，请使用受信任的局域网。只在本机模拟器试用时，在命令末尾加 `--listen 127.0.0.1:0`。
+2. **核对主机。** 将终端生成的链接复制到手机，在「工作台」粘贴。核对名称和指纹后确认配对。不要分享链接或将它写入日志。若使用已有的自建中继，参见 [Redlander 配置示例](../deploy/redlander) 和 `redlander-agent pair --help`。
+3. **选择要同步的电脑。** 进入「任务中心」→「选择主机」，逐台打开开关，或点「同步全部已配对主机」。选择保存在手机上。关闭某台电脑的同步会断开它的连接，保留配对和远端任务。
+4. **区分配对、置顶和筛选。** 配对保存连接资料，工作台置顶只改变排序。任务中心顶部的主机筛选只改变可见内容。要停止同步，请进入「管理主机」。
+
+终端通过 [Bluelander](../deploy/bluelander) 独立配置。可从「终端」导入已有配置或使用终端主机生成的配对链接。AI 和终端主机可以同名，各自保留凭据。
+
+## 接手任务
+
+「全部」按待处理、异常、进行中、结果分组，每组优先显示最近更新的会话。搜索可匹配主机、项目路径、助手名称、标题、摘要和当前步骤。
+
+| 分组 | 建议操作 |
+| --- | --- |
+| 待处理 | 核对来源主机、指纹、项目路径和请求原文。可编辑回复或提出修改意见。 |
+| 进行中 | 在线时轻点任务进入原会话。排队中的任务也在这里。 |
+| 异常 | 先区分任务报错和主机离线。点开查看最近一轮输出，必要时重连并刷新。 |
+| 结果 | 查看当前空闲且没有排队消息的会话。空闲状态本身不能证明任务成功，需核对输出、文件或测试结果。 |
+
+「AI 会话」保留单机项目列表和新建任务入口。「工作台」可进入当前连接的 Git 变更和文件列表。对话里的进度文字跟随实际事件，显示当前步骤、工具调用或回复生成状态。启用系统的减弱动态效果或降低透明度后，进度文字停止流光动画。
+
+### 手机回复能做什么
+
+- 建议一同构建 iOS 0.2.0（构建号 4）和 `redlander-agent` 0.2.0。只有可控、未归档的待处理计划和问题，且主机返回有效的 `reply_token` 时，任务详情才允许提交。旧版主机缺少此能力时，请先更新对应主机端。
+- 在「核对并回复」中检查目标和正文，点「确认提交」后，主机通过 `session.reply` 再次核对当前请求。**这会向对应助手发送一条人工消息。** 桌面原生权限提示必须在来源电脑确认。手机不会代点桌面授权。
+- 若请求已变更或已处理，请刷新。主机重启会使旧令牌失效。送达状态未知时，先打开原会话检查，客户端不会自动重发。收到回执或进入队列后，仍需等待助手执行并检查结果。
+
+## 同步与通知
+
+任务中心在前台为每台选中的主机独立刷新。默认每台读取近 30 天最多 80 条会话，0.2.0 主机端还会保留查询范围内运行中、待处理或排队中的较早任务。归档会话不进入任务中心。对同一主机，运行中或有排队任务时约每 4 秒刷新，其他时候约每 10 秒刷新。离线后逐步延长重试间隔，最长 60 秒。也可以下拉刷新，或对单台主机点「重试」。
+
+在「主机与通知」中打开「任务通知」，再允许系统通知。首次同步建立比较基准，已有待办不会批量提醒。后续检测到新的待回复事项、异常、断线，或进行中及待处理任务转为空闲时，可收到本地提醒。通知隐藏主机名和任务正文，点开进入任务中心。「任务动态」只在本次启动的内存中保留最近 100 条记录。
+
+**仅前台检测。** App 进入后台会暂停轮询，当前没有 APNs 远程推送。返回前台后以重新同步的状态为准。刷新间隔内出现后又消失的变化可能不会被记录。
+
+## 复测
+
+用 `xcrun simctl list devices available` 查看可用模拟器，并将选定设备的标识设为 `SIMULATOR_ID`。先在没有配对资料的模拟器上运行常规测试。
+
+```sh
+xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO test
+```
+
+首次使用测试在已有配对资料时跳过。三主机测试需要单独启动[临时测试环境](../scripts/moonshot-multihost.md)，使用合成数据和本地回复替身。模拟器已经验证三台主机同时在线、相同会话 ID 打开各自的正文，以及目标测试主机收到回复。测试还核对了桌面专属审批没有手机提交入口、任务结束与失败进入动态、单机离线后其余主机仍能打开。真机网络切换、真实模型执行及远端终端需要在对应环境中单独验证。
+
+## 实现索引
+
+| 位置 | 设计要点 |
+| --- | --- |
+| [TaskCenter](../ios/Moonshot/Core/TaskCenter.swift) · [HostTask](../ios/Moonshot/Core/HostTask.swift) | 每台主机独立连接。任务标识由主机 ID、助手和会话 ID 组成。 |
+| [AppStore](../ios/Moonshot/Modules/Redlander/Store/AppStore.swift) · [任务详情](../ios/Moonshot/Shell/TaskReviewView.swift) | 隔离连接状态与会话数据，单独读取审批和结果。 |
+| [主机端回复](../crates/redlander-agent/src/adapters/reply.rs) · [通知](../ios/Moonshot/Core/TaskAlerts.swift) | 校验当前请求并拦截重复回复。通知只显示事件类型。 |
+| [导航与模块](../ios/Moonshot/Core/LanderModule.swift) | Redlander 管理 AI 会话，Bluelander 管理终端。分布式计算、容器和跨主机文件同步仍在规划中。 |
+
+界面交互参考了 [Happy](https://github.com/slopus/happy) 的跨设备接续、[Home Assistant](https://www.home-assistant.io/dashboards/sections/) 的条件分区、[Blink Shell](https://github.com/blinksh/blink) 的移动终端交互和 [Apple 标签栏指南](https://developer.apple.com/design/human-interface-guidelines/tab-bars)。

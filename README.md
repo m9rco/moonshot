@@ -1,38 +1,74 @@
-# Moonshot（流浪计划）
+<p align="center">
+  <img src="ios/Moonshot/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="156" height="156" alt="Moonshot" />
+</p>
 
-Unified, end-to-end encrypted multi-**Lander** iOS & Rust remote control platform.
+<h1 align="center">Moonshot</h1>
 
-Moonshot merges **Redlander** (AI Coding Agents) and **Bluelander** (encrypted tmux Terminal, formerly `tmux-link`, re-themed in Ocean Blue) into a single pluggable iOS app and Rust monorepo, with a color-coded **Lander Registry** ready for future Landers.
+<p align="center">
+  <strong>AI coding sessions and remote terminals on your iPhone</strong><br />
+  流浪计划 · 在手机上接手多台电脑的 AI 任务和终端会话
+</p>
 
-## Color-Coded Landers
+<p align="center">
+  <strong>简体中文</strong> · <a href="README.en.md">English</a> · <a href="docs/workbench.md">使用指南</a> · <a href="docs/en/workbench.md">User guide</a>
+</p>
 
-| Lander | Color | Role | Status |
-|---|---|---|---|
-| **Redlander** | Crimson `#E14B32` | Remote control for local Codex, Antigravity (AGV), and CodeBuddy sessions | Active |
-| **Bluelander** | Ocean Blue `#0EA5E9` | mTLS + SSH-pinned tmux terminal with new-session creation, grouped sidebar & instant network-switch reconnect | Active |
-| **Greenlander** | Emerald `#10B981` | Braid mesh & multi-node GPU/compute orchestration | Planned slot |
-| **Amberlander** | Amber `#F59E0B` | Remote services, Docker containers & log streams | Planned slot |
-| **Violetlander** | Violet `#8B5CF6` | Cross-host workspace explorer & clipboard sync | Planned slot |
+<p align="center">
+  <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="docs/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.0%20%284%29-e94b28" alt="App 0.2.0 (4)" /></a>
+  <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
+</p>
 
-## Monorepo Layout
+---
 
-- `crates/redlander-core`, `crates/redlander-agent`, `crates/redlander-center` — Redlander E2E protocol, host daemon, and zero-knowledge relay
-- `crates/bluelander-host` — Bluelander (`tmux-link`-compatible) SSH forced-command agent & mTLS relay
-- `crates/bluelander-mobile` — Rust FFI static library (`libbluelander_mobile.a`) linked into Moonshot iOS
-- `ios/Moonshot/` — Unified iOS app (`dev.moonshot.mobile`) with `LanderRegistry`, unified URL router (`moonshot://`, `redlander://`, `tmuxlink://`), and modular `Modules/Redlander` + `Modules/Bluelander`
-- `scripts/publish-sidestore.sh` — Builds unsigned Release `Moonshot.ipa` and publishes to a self-hosted SideStore source
+**Moonshot** 把多台电脑上的 Codex、Antigravity 和 CodeBuddy 会话汇集到 iPhone。打开任务中心，先看哪些计划等你回复、哪些任务出了错，再回到对应电脑上的原会话继续工作。
 
-## Development
+| 多主机任务中心 | 核对计划 | 接手原会话 |
+| :---: | :---: | :---: |
+| <img src="docs/images/center.png" width="240" alt="选中主机的任务列表" /> | <img src="docs/images/approval.png" width="240" alt="计划和回复草稿" /> | <img src="docs/images/handoff.png" width="240" alt="来源主机上的会话" /> |
 
-```bash
-# 1. Verify all Rust crates
-cargo fmt --all -- --check
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+*截图来自 iOS 模拟器，使用合成任务。*
 
-# 2. Build iOS arm64 Rust library & generate Xcode project
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-  IPHONEOS_DEPLOYMENT_TARGET=17.0 \
-  cargo build --locked -p bluelander-mobile --release --target aarch64-apple-ios
-(cd ios && xcodegen generate)
+## 从哪里开始
+
+| 页面 | 可以做什么 |
+| --- | --- |
+| **工作台** | 粘贴配对链接，置顶常用主机，查看当前项目的 Git 变更和文件。 |
+| **任务中心** | 自选多台主机，按主机、项目和任务筛选，集中处理待回复事项、异常和最近结果。 |
+| **AI 会话** | 按项目查找会话，发起任务，在对话中跟踪工具调用、执行步骤和流式回复。 |
+| **终端** | 通过 SSH 接入 tmux，查找、新建和切换会话。终端使用独立的连接配置。 |
+
+## 连接第一台电脑
+
+先按[使用指南](docs/workbench.md)构建 iOS 客户端。在安装了 Rust 的电脑上，从仓库根目录启动主机服务。下例适用于受信任的局域网。
+
+```sh
+cargo run --locked --release -p redlander-agent -- serve-lan
 ```
+
+1. 保持服务运行，将终端里的一次性链接复制到 iPhone。在「工作台」轻点「粘贴配对链接」，核对电脑显示的指纹后确认。
+2. 为其他电脑重复配对。进入「任务中心」→「选择主机」，勾选需要同步的主机。以后可从「管理主机」调整。
+3. 打开「待处理」核对目标和请求。支持手机回复的计划或问题需要你确认后才会发出。需要桌面授权的操作仍须在来源电脑处理。
+
+> **通知范围**　任务中心只在 App 位于前台时同步所选主机。开启「任务通知」后，可收到新检测到的任务变化和断线提醒。当前没有 APNs 后台推送。
+
+## 构建与验证
+
+- [iOS 构建、使用和故障排查](docs/workbench.md) · [本机三主机联调](scripts/moonshot-multihost.md)
+- [iOS 客户端](ios/Moonshot) · [Rust 工作区](Cargo.toml) · [持续集成](.github/workflows/ci.yml)
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+```
+
+## 项目结构
+
+| 模块 | 职责 |
+| --- | --- |
+| [Redlander](crates/redlander-agent) | AI 主机服务、[端到端加密协议](crates/redlander-core)与[可选中继](crates/redlander-center) |
+| [Bluelander](crates/bluelander-host) | tmux 终端主机服务与 [iOS 端 Rust 静态库](crates/bluelander-mobile) |
+| [Moonshot](ios/Moonshot) | 原生 SwiftUI 界面、[多主机同步](ios/Moonshot/Core/TaskCenter.swift)和[设备配对路由](ios/Moonshot/Core/MoonshotRouter.swift) |

@@ -1,0 +1,102 @@
+# Moonshot user guide
+
+[Home](../../README.en.md) · [简体中文](../workbench.md) · [Three-host simulator test](#three-host-simulator-test)
+
+## Build the iOS client
+
+Use a Mac with full Xcode, Rust and XcodeGen. Run these commands from the repository root to build the terminal library for both an iPhone and an Apple Silicon simulator. The app targets iOS 17 and later.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+for target in aarch64-apple-ios aarch64-apple-ios-sim; do
+  IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build --locked --release -p bluelander-mobile --target "$target"
+done
+(cd ios && xcodegen generate)
+open ios/Moonshot.xcodeproj
+```
+
+Select the Moonshot scheme and a destination. Install the corresponding iOS runtime for simulator use. For a physical device, configure signing for both the app and its status extension. XcodeGen uses [project.yml](../../ios/project.yml). Keep machine-specific settings in the ignored `ios/LocalSigning.xcconfig`. Scope `IPHONEOS_DEPLOYMENT_TARGET` to the iOS library build to avoid affecting native host builds.
+
+## Pair and select computers
+
+1. **Start an agent.** On a computer with a coding assistant, run `cargo run --locked --release -p redlander-agent -- serve-lan`. The default listener uses port 7890 on all IPv4 interfaces. Use a trusted local network. For a simulator on the same Mac, append `--listen 127.0.0.1:0` to restrict the listener to loopback.
+2. **Verify the host.** Copy the link from the terminal to Workbench (工作台). Check the name and fingerprint before confirming. Keep pairing links out of logs and shared messages. If you already operate a relay, see the [Redlander examples](../../deploy/redlander) and `redlander-agent pair --help`.
+3. **Select hosts.** Open Task Center (任务中心) and tap **选择主机**. Switch on individual computers or tap **同步全部已配对主机** to include all currently paired computers. Moonshot remembers this selection locally. Turning off sync for a host disconnects it while preserving its pairing and remote tasks.
+4. **Distinguish pairing, pinning and filtering.** Pairing saves a connection profile. Pinning changes its order in Workbench. A host filter changes which tasks appear onscreen. To stop syncing a computer, use **管理主机**.
+
+Configure the terminal separately through [Bluelander](../../deploy/bluelander). In Terminal (终端), import a client configuration or use a pairing link from your terminal host. AI and terminal profiles retain separate credentials even if their names match.
+
+## Pick up a task
+
+The **全部** view groups tasks by priority. Each group shows the most recently updated sessions first. Search matches host names, project paths, assistants, titles, previews and current steps.
+
+| Filter | What to do |
+| --- | --- |
+| 待处理 · Needs attention | Check the source computer, fingerprint, project path and request. Draft an answer or ask for changes. |
+| 进行中 · Active | Tap an online task to continue the original conversation. This group includes queued work. |
+| 异常 · Issues | Distinguish a task failure from a disconnected host. Open the latest output or reconnect and refresh. |
+| 结果 · Results | Inspect idle sessions with no queued prompts. Verify success against the output, changed files or tests. |
+
+AI Sessions (AI 会话) keeps the project list and task composer for an individual host. Workbench opens Git changes and files on the current connection. Conversation progress text follows actual steps, tool calls and streaming replies. Reduce Motion or Reduce Transparency turns off the text shimmer.
+
+### What a phone reply does
+
+- Build iOS 0.2.0 (build 4) and `redlander-agent` 0.2.0 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
+- Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
+
+## Sync and notifications
+
+Task Center refreshes each selected host independently while the app is in the foreground. By default, each host returns up to 80 recent sessions from the last 30 days. The 0.2.0 agent can include older running, waiting and queued tasks within the query limit. Archived sessions stay out of Task Center. Hosts with running or queued work refresh about every 4 seconds, others about every 10 seconds. Offline retry intervals increase to a maximum of 60 seconds. Pull to refresh or tap **重试** to retry a single host.
+
+Enable **任务通知** under **主机与通知** and grant system permission. The first sync establishes a baseline so existing requests do not flood you with alerts. Later syncs can trigger local alerts for new requests, failures, disconnections or a change from active or pending to idle. Notifications omit host names and task content. Tapping one opens Task Center. **任务动态** keeps the latest 100 events in memory for the current app launch.
+
+**Foreground only.** Polling pauses in the background. Moonshot does not use APNs remote push. On return, check the refreshed state. Brief changes between polls may go unnoticed.
+
+## Run tests
+
+Use `xcrun simctl list devices available` to find the ID of an unpaired simulator. Set `SIMULATOR_ID` to that value, then run the standard suite.
+
+```sh
+xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO test
+```
+
+The first-run UI test skips simulators that already have a pairing. The three-host scenario requires a separate fixture.
+
+### Three-host simulator test
+
+From the repository root, run the [fixture script](../../scripts/moonshot-multihost.py) with Python 3.9 or later.
+
+```sh
+cargo build --locked -p redlander-agent
+QA=$(mktemp -d /tmp/moonshot-lab-XXXXXX)
+echo "$QA"
+python3 scripts/moonshot-multihost.py "$QA"
+```
+
+Leave the script running. In another terminal at the repository root, set `QA` to the directory printed above and `SIMULATOR_ID` to a disposable, unpaired simulator. Start the test within ten minutes. Keep invitation files and test logs private.
+
+```sh
+test -f "$QA/ready" && TEST_RUNNER_MOONSHOT_QA_DIR="$QA" \
+  xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO -only-testing:MoonshotUITests/MultiHostTests test
+```
+
+Stop the fixture with Ctrl+C in its terminal. Each run needs fresh invitations and a clean test profile. The fixture runs three Rust agents on loopback, uses synthetic data and simulates assistant replies locally. The agents retain the local user's file access, so restrict testing to the temporary projects.
+
+Simulator testing has verified three simultaneous connections, separate conversations with identical session IDs and receipt of a phone reply on the intended test host. The full [test scenario](../../ios/MoonshotUITests/MultiHostTests.swift) also verified desktop-only approvals, task completion, errors and switching to another host while one was offline. Verify device network handoffs, real model execution and remote terminal access separately in the intended environment.
+
+## Implementation map
+
+| Source | Design |
+| --- | --- |
+| [TaskCenter](../../ios/Moonshot/Core/TaskCenter.swift) · [HostTask](../../ios/Moonshot/Core/HostTask.swift) | Connections are independent. Each task combines host ID, assistant and session ID. |
+| [AppStore](../../ios/Moonshot/Modules/Redlander/Store/AppStore.swift) · [Task review](../../ios/Moonshot/Shell/TaskReviewView.swift) | Keep connection state separate and inspect requests or results without changing the conversation subscription. |
+| [Host replies](../../crates/redlander-agent/src/adapters/reply.rs) · [Alerts](../../ios/Moonshot/Core/TaskAlerts.swift) | Check the current request, reject duplicates and disclose only the event type in notifications. |
+| [Modules and navigation](../../ios/Moonshot/Core/LanderModule.swift) | Redlander handles assistants and Bluelander handles terminals. Distributed compute, containers and cross-host file sync are planned. |
+
+Interaction references include [Happy](https://github.com/slopus/happy) for cross-device handoff, [Home Assistant](https://www.home-assistant.io/dashboards/sections/) for conditional sections, [Blink Shell](https://github.com/blinksh/blink) for mobile terminals and [Apple’s tab bar guidance](https://developer.apple.com/design/human-interface-guidelines/tab-bars).

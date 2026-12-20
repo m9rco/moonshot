@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    with:
+      package-ios: true
+
+  build-hosts:
+    name: Host CLI (${{ matrix.platform }})
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-26
+            platform: macos-aarch64
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build agent and relay binaries
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET" --no-self-update
+          cargo +stable build --locked --release --target "$TARGET" --bins \
+            -p redlander-agent -p redlander-center -p bluelander-host
+      - name: Verify and package host binaries
+        env:
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p dist/pkg
+          for bin in redlander-agent redlander-center agent center; do
+            test -x "target/$TARGET/release/$bin"
+            cp "target/$TARGET/release/$bin" dist/pkg/
+          done
+          dist/pkg/redlander-agent --help > /dev/null
+          cp README.md dist/pkg/
+          if test -f LICENSE; then cp LICENSE dist/pkg/; fi
+          tar -czf "dist/moonshot-$PLATFORM.tar.gz" -C dist/pkg .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/moonshot-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  draft:
+    name: Verify artifacts and create draft
+    needs: [checks, build-hosts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: true
+      - name: Generate and verify SHA256SUMS
+        working-directory: artifacts
+        run: |
+          tar -tzf moonshot-linux-x86_64.tar.gz
+          tar -tzf moonshot-macos-aarch64.tar.gz
+          unzip -tq Moonshot-iOS-unsigned.ipa
+          sha256sum moonshot-linux-x86_64.tar.gz moonshot-macos-aarch64.tar.gz \
+            Moonshot-iOS-unsigned.ipa > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Create draft for the existing tag
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes --title "Moonshot $GITHUB_REF_NAME" \
+            moonshot-linux-x86_64.tar.gz moonshot-macos-aarch64.tar.gz \
+            Moonshot-iOS-unsigned.ipa SHA256SUMS
