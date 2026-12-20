@@ -106,4 +106,3 @@ schemes:
       targets:
         - MoonshotTests
         - MoonshotUITests
-      parallelizable: false

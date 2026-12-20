@@ -131,12 +131,11 @@ final class WebSocketByteStream: NSObject, URLSessionDelegate, URLSessionTaskDel
     func readLengthPrefixed(maxLength: Int) async throws -> Data {
         try await ensureAvailable(4)
         let base = buffer.startIndex + readOffset
-        let length = Int(
-            (UInt32(buffer[base]) << 24)
-                | (UInt32(buffer[base + 1]) << 16)
-                | (UInt32(buffer[base + 2]) << 8)
-                | UInt32(buffer[base + 3])
-        )
+        // Accumulate four big-endian bytes without a deeply overloaded shift expression.
+        var length = 0
+        for offset in 0..<4 {
+            length = (length << 8) | Int(buffer[base + offset])
+        }
         readOffset += 4
         guard length >= 1 && length <= maxLength else {
             throw TransportStreamError.invalidFrameSize(length)
