@@ -1,0 +1,17 @@
+[package]
+name = "bluelander-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "bluelander_mobile"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+russh.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tmux-link = { package = "bluelander-host", path = "../bluelander-host", features = ["tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "macros", "io-util", "fs"] }

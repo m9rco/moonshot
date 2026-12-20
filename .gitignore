@@ -1,0 +1,9 @@
+/target
+/ios/DerivedData
+/ios/Moonshot.xcodeproj
+/ios/LocalSigning.xcconfig
+.DS_Store
+*.ipa
+*.xcuserstate
+*.xcuserdatad
+.workbuddy/

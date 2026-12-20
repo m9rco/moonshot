@@ -1,0 +1,18 @@
+:root { color-scheme: dark; font-family: -apple-system, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #07111c; }
+body { display: flex; flex-direction: column; padding: 0 3px; -webkit-text-size-adjust: 100%; -webkit-user-select: none; user-select: none; }
+button { appearance: none; border: 0; color: #e4ecef; font: inherit; touch-action: manipulation; }
+#punctuation { display: flex; flex: none; align-items: stretch; height: 30px; overflow-x: auto; border-top: 1px solid #1e334a; scrollbar-width: none; }
+#punctuation::-webkit-scrollbar { display: none; }
+#punctuation button { flex: 1; min-width: 34px; padding: 0; background: transparent; font-size: 16px; }
+#punctuation button:active { color: #38bdf8; }
+.simple-keyboard { flex: 1; min-height: 0; }
+.hg-rows { display: flex; height: 100%; flex-direction: column; gap: 4px; }
+.hg-row { display: flex; flex: 1; min-height: 0; justify-content: center; gap: 3px; }
+.hg-button { display: flex; align-items: center; justify-content: center; min-width: 0; flex: 1; padding: 0; border-radius: 6px; background: #172a3e; font-size: 19px; }
+.hg-row:nth-child(2) { padding: 0 4%; }
+.hg-functionBtn { background: #0f1f30; font-size: 15px; }
+.hg-button[data-skbtn="{space}"] { flex: 3.5; }
+.hg-button[data-skbtn="{enter}"] { flex: 1.4; color: #38bdf8; }
+.hg-button.hg-activeButton, .hg-button:active { background: #1d4f7a; }

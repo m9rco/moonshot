@@ -1,0 +1,1 @@
+The bundled simple-keyboard modern browser build is version 3.8.206, distributed under the MIT license. [Upstream](https://github.com/simple-keyboard/simple-keyboard) · [Package](https://www.npmjs.com/package/simple-keyboard/v/3.8.206)

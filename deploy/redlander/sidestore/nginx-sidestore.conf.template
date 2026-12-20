@@ -1,0 +1,25 @@
+# Include inside the HTTPS (443) server block for your relay domain.
+# Replace __SIDESTORE_TOKEN__ with a private high-entropy random hex token.
+
+# Private SideStore App Source (HTTPS static hosting only)
+location ^~ /sidestore/__SIDESTORE_TOKEN__/ {
+    if ($server_port != 443) { return 404; }
+    limit_req zone=sidestore_source burst=20 nodelay;
+    root /var/www;
+    autoindex off;
+    try_files $uri =404;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    location ~* \.json$ {
+        default_type application/json;
+        add_header Cache-Control "no-cache, must-revalidate" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+    location ~* \.ipa$ {
+        default_type application/octet-stream;
+        add_header Cache-Control "public, max-age=3600" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+    }
+}
