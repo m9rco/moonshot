@@ -75,8 +75,35 @@ final class ProfileStore: ObservableObject {
     } else {
       clients = []
     }
+    importBootstrapIfPresent()
   }
   private func persist() { defaults.set(try? JSONEncoder().encode(clients), forKey: "clients.v1") }
+  func importBootstrapIfPresent() {
+    guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    let file = docs.appendingPathComponent("bluelander-bootstrap-clients.json")
+    guard FileManager.default.fileExists(atPath: file.path),
+          let data = try? Data(contentsOf: file)
+    else { return }
+    let decoded: [ClientProfile]
+    if let list = try? JSONDecoder().decode([ClientProfile].self, from: data) {
+      decoded = list
+    } else if let single = try? JSONDecoder().decode(ClientProfile.self, from: data) {
+      decoded = [single]
+    } else {
+      return
+    }
+    var changed = false
+    for item in decoded {
+      if let idx = clients.firstIndex(where: { $0.id == item.id || ($0.host == item.host && $0.route == item.route && $0.user == item.user) }) {
+        clients[idx] = item
+      } else {
+        clients.append(item)
+      }
+      changed = true
+    }
+    if changed { persist() }
+    try? FileManager.default.removeItem(at: file)
+  }
   func save(_ client: ClientProfile) {
     if let i = clients.firstIndex(where: { $0.id == client.id }) {
       clients[i] = client
@@ -179,6 +206,9 @@ struct Workspace: View {
       Identity.clearCache()
     }
     .onReceive(enrollment.$error) { if let error = $0 { message = error } }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+      store.importBootstrapIfPresent()
+    }
     .task(id: clientLinks.requests.count) { reviewNextLink() }
     .onChange(of: message) { if $0 == nil { reviewNextLink() } }
     .sheet(

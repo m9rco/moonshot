@@ -9,17 +9,18 @@ final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
   ) -> Bool {
     NativeWebSocketBridge.register()
     if #available(iOS 16.1, *) { TerminalIsland.clearPreviousLaunch() }
-    #if DEBUG
-      do {
-        let documents = try FileManager.default.url(
-          for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        try Identity.publicLine().write(
-          to: documents.appendingPathComponent("bluelander-public-key.pub"),
-          atomically: true, encoding: .utf8)
-      } catch {
-        NSLog("Development public-key export failed: %@", error.localizedDescription)
+    // Export only the public SSH key (never the private seed) so paired Macs can inspect it via devicectl.
+    do {
+      let documents = try FileManager.default.url(
+        for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+      let target = documents.appendingPathComponent("bluelander-public-key.pub")
+      let content = Data((try Identity.publicLine() + "\n").utf8)
+      if (try? Data(contentsOf: target)) != content {
+        try content.write(to: target, options: .atomic)
       }
-    #endif
+    } catch {
+      NSLog("Bluelander public-key export failed: %@", error.localizedDescription)
+    }
     return true
   }
 
