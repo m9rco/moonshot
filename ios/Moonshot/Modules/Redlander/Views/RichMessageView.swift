@@ -134,7 +134,7 @@ struct RichMessageView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(blocks) { block in
                 switch block {
                 case let .heading(_, level, content):
@@ -151,17 +151,17 @@ struct RichMessageView: View {
 
                 case let .paragraph(_, content):
                     inlineMarkdownView(content)
-                        .font(.callout)
+                        .font(.subheadline)
                         .foregroundStyle(isUserBubble ? .white : .primary)
-                        .lineSpacing(3)
+                        .lineSpacing(2)
 
                 case let .bulletItem(_, indent, content):
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(indent > 0 ? "◦" : "•")
-                            .font(.callout.weight(.bold))
+                            .font(.subheadline.weight(.bold))
                             .foregroundStyle(isUserBubble ? .white.opacity(0.85) : .accentColor)
                         inlineMarkdownView(content)
-                            .font(.callout)
+                            .font(.subheadline)
                             .foregroundStyle(isUserBubble ? .white : .primary)
                             .lineSpacing(2.5)
                     }
@@ -170,10 +170,10 @@ struct RichMessageView: View {
                 case let .orderedItem(_, indent, number, content):
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(number)
-                            .font(.callout.weight(.semibold).monospacedDigit())
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
                             .foregroundStyle(isUserBubble ? .white.opacity(0.9) : .secondary)
                         inlineMarkdownView(content)
-                            .font(.callout)
+                            .font(.subheadline)
                             .foregroundStyle(isUserBubble ? .white : .primary)
                             .lineSpacing(2.5)
                     }
@@ -189,7 +189,7 @@ struct RichMessageView: View {
                                     : (checked ? .green : .secondary)
                             )
                         inlineMarkdownView(content)
-                            .font(.callout)
+                            .font(.subheadline)
                             .foregroundStyle(isUserBubble ? .white : .primary)
                             .strikethrough(checked, color: .secondary)
                     }
@@ -207,7 +207,7 @@ struct RichMessageView: View {
                                     .foregroundStyle(accent)
                             }
                             inlineMarkdownView(content)
-                                .font(.callout)
+                                .font(.subheadline)
                                 .foregroundStyle(isUserBubble ? .white.opacity(0.92) : .secondary)
                                 .lineSpacing(2.5)
                         }
@@ -252,10 +252,10 @@ struct RichMessageView: View {
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: return .title3.weight(.bold)
-        case 2: return .headline.weight(.bold)
+        case 1: return .headline
+        case 2: return .callout.weight(.semibold)
         case 3: return .subheadline.weight(.bold)
-        default: return .callout.weight(.semibold)
+        default: return .subheadline.weight(.semibold)
         }
     }
 

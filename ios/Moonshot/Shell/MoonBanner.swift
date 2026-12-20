@@ -10,37 +10,38 @@ struct MoonBanner: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-      Text(detail).font(.subheadline).foregroundStyle(Color(white: 0.91))
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+      Text(detail).font(.footnote).foregroundStyle(Color(white: 0.91))
       Button(action: action) {
         Label(label, systemImage: icon)
-          .font(.subheadline.bold())
+          .font(.footnote.weight(.semibold))
           .padding(.horizontal, 16)
-          .frame(minHeight: 44)
+          .frame(minHeight: 33)
           .foregroundStyle(Color(red: 0.07, green: 0.12, blue: 0.27))
           .background(.white, in: Capsule())
       }
       .accessibilityIdentifier("workbench.primary")
       .buttonStyle(.plain)
-      .padding(.top, 10)
+      .padding(.top, 5)
+      .frame(minHeight: 44)
     }
     .fixedSize(horizontal: false, vertical: true)
     .foregroundStyle(.white)
-    .padding(.horizontal, 22)
-    .padding(.vertical, 16)
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
     .padding(.trailing, typeSize.isAccessibilitySize ? 0 : 92)
-    .frame(maxWidth: .infinity, minHeight: 154, alignment: .leading)
+    .frame(maxWidth: .infinity, minHeight: 113, alignment: .leading)
     .background(alignment: .trailing) {
       if !typeSize.isAccessibilitySize {
         FoldedMark()
-          .frame(width: 111, height: 86)
+          .frame(width: 92, height: 67)
           .padding(.trailing, 14)
           .accessibilityHidden(true)
       }
     }
     .background(Color(red: 0.04, green: 0.06, blue: 0.14))
-    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
   }
 }
 

@@ -36,16 +36,16 @@ struct WorkbenchView: View {
         if !catalog.hosts.isEmpty {
           Section {
             Button { router.selectedTab = .tasks } label: {
-              HStack(spacing: 14) {
+              HStack(spacing: 10) {
                 moduleIcon(.tasks)
-                VStack(alignment: .leading, spacing: 4) {
-                  Text("多主机任务中心").font(.headline)
-                  Text(taskSummary).font(.subheadline).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                  Text("多主机任务中心").font(.subheadline.weight(.medium))
+                  Text(taskSummary).font(.footnote).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
               }
-              .padding(.vertical, 4)
+              .padding(.vertical, 1)
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -62,8 +62,10 @@ struct WorkbenchView: View {
         }
       }
       .listStyle(.insetGrouped)
-      .listSectionSpacing(14)
+      .listSectionSpacing(10)
       .navigationTitle("Moonshot")
+      .navigationBarTitleDisplayMode(.inline)
+      .font(.subheadline)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           Button { sheet = .identity } label: {
@@ -142,9 +144,9 @@ struct WorkbenchView: View {
       Section {
         DisclosureGroup {
           VStack(alignment: .leading, spacing: 12) {
-            Text("AI 主机").font(.headline)
+            Text("AI 主机").font(.subheadline.weight(.medium))
             Text("在电脑上运行 redlander-agent pair --center <域名>，或用 redlander-agent serve-lan 在局域网配对。")
-            Text("终端主机").font(.headline)
+            Text("终端主机").font(.subheadline.weight(.medium))
             Text("使用终端主机生成的 tmuxlink:// 配对链接。已有客户端配置也可在「终端」中导入。")
             Text("将完整链接复制到手机，在上方粘贴。核对电脑上显示的指纹后再确认。")
           }
@@ -159,16 +161,16 @@ struct WorkbenchView: View {
 
   private func setup(_ tab: MoonshotTab, title: String, detail: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      HStack(spacing: 14) {
+      HStack(spacing: 10) {
         moduleIcon(tab)
-        VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.headline)
-          Text(detail).font(.subheadline).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title).font(.subheadline.weight(.medium))
+          Text(detail).font(.footnote).foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
         Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
       }
-      .padding(.vertical, 4)
+      .padding(.vertical, 1)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -177,11 +179,11 @@ struct WorkbenchView: View {
 
   private func moduleIcon(_ tab: MoonshotTab) -> some View {
     Image(systemName: tab.iconName)
-      .font(.title3.weight(.medium))
+      .font(.subheadline.weight(.medium))
       .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       .foregroundStyle(tab.accentColor)
-      .frame(width: 44, height: 44)
-      .background(tab.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
+      .frame(width: 32, height: 32)
+      .background(tab.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
       .accessibilityHidden(true)
   }
 
@@ -242,18 +244,18 @@ struct WorkbenchView: View {
 
   private func targetRow(_ target: WorkbenchTarget, board: Workbench) -> some View {
     let pinned = board.pinned.contains(target.id)
-    return HStack(spacing: 4) {
+    return HStack(spacing: 3) {
       Button { open(target) } label: {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
           moduleIcon(target.tab)
-          VStack(alignment: .leading, spacing: 4) {
-            Text(target.name).font(.headline)
-            Text(target.detail).font(.subheadline).foregroundStyle(.secondary)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(target.name).font(.subheadline.weight(.medium))
+            Text(target.detail).font(.footnote).foregroundStyle(.secondary)
           }
           .privacySensitive()
           Spacer(minLength: 0)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 1)
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
@@ -322,14 +324,14 @@ private struct SessionShortcut: View {
         .frame(width: 26)
       VStack(alignment: .leading, spacing: 5) {
         Text(session.title.isEmpty ? session.agent.displayName : session.title)
-          .font(.headline).lineLimit(2)
+          .font(.subheadline.weight(.medium)).lineLimit(2)
         Text([status, session.agent.displayName, session.shortCwd].filter { !$0.isEmpty }.joined(separator: " · "))
-          .font(.subheadline).foregroundStyle(.secondary)
+          .font(.footnote).foregroundStyle(.secondary)
       }
       Spacer(minLength: 0)
       Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
     }
-    .padding(.vertical, 4)
+    .padding(.vertical, 1)
     .contentShape(Rectangle())
     .privacySensitive()
   }
@@ -350,6 +352,7 @@ private struct ProjectPicker: View {
             .lineLimit(3).truncationMode(.middle)
         }
       }
+      .font(.subheadline)
       .navigationTitle(mode == .git ? "选择 Git 项目" : "选择工作区")
       .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $search, prompt: "搜索路径")

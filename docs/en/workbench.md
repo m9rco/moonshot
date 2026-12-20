@@ -42,9 +42,11 @@ AI Sessions (AI 会话) keeps the project list and task composer for an individu
 
 ### What a phone reply does
 
-- Build iOS 0.2.0 (build 4) and `redlander-agent` 0.2.0 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.0 (build 5) and `redlander-agent` 0.2.0 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
+
+Tap the conversation title to switch threads on the same host. Use the plus button for attachments and shortcuts, or open the model menu for reasoning settings. Each host, assistant and thread keeps a separate in-memory draft. Drafts do not survive app termination.
 
 ## Sync and notifications
 

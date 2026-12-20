@@ -4,6 +4,7 @@ import SwiftUI
 struct TaskReviewView: View {
   let row: HostTask
   @ObservedObject var store: AppStore
+  var insideConversation = false
   let open: (AgentSession) -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var detail: SessionDetail?
@@ -15,19 +16,21 @@ struct TaskReviewView: View {
   @State private var sent = false
 
   private var connected: Bool {
-    store.connectionState.isConnected && store.isNetworkAvailable && store.activeHost?.id == row.host.id && store.isMonitored
+    store.connectionState.isConnected && store.isNetworkAvailable && store.activeHost?.id == row.host.id && (insideConversation || store.isMonitored)
   }
 
   var body: some View {
     NavigationStack {
       List {
         Section {
-          Label(row.host.name, systemImage: "desktopcomputer").font(.headline)
-          Text(row.session.title).font(.title3.bold())
-          Text("\(row.session.agent.displayName) · \(row.session.cwd)")
-            .foregroundStyle(.secondary).font(.footnote).textSelection(.enabled)
-          Text("\(row.host.user) · \(row.host.shortFingerprint)").font(.caption.monospaced())
-            .foregroundStyle(.secondary)
+          VStack(alignment: .leading, spacing: 5) {
+            Label(row.host.name, systemImage: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
+            Text(row.session.title).font(.subheadline.weight(.semibold))
+            Text("\(row.session.agent.displayName) · \(row.session.cwd)")
+              .foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
+            Text("\(row.host.user) · \(row.host.shortFingerprint)").font(.caption.monospaced())
+              .foregroundStyle(.secondary)
+          }.padding(.vertical, 2)
         }
         if !connected {
           Section {
@@ -43,7 +46,7 @@ struct TaskReviewView: View {
             requestSection(request, detail: detail)
           } else if let output = detail.latestOutput {
             Section(output.kind == .error || detail.session.status == .error ? "异常详情" : "最近一轮输出") {
-              Text(output.text).textSelection(.enabled)
+              RichMessageView(text: output.text).textSelection(.enabled)
             }
           } else {
             Section("当前状态") {
@@ -64,7 +67,7 @@ struct TaskReviewView: View {
               .foregroundStyle(sent ? Color.green : .orange)
           }
         }
-        if connected {
+        if connected && !insideConversation {
           Section {
             Button { open(detail?.session ?? row.session) } label: {
               Label("打开原会话", systemImage: "bubble.left.and.bubble.right")
@@ -74,6 +77,8 @@ struct TaskReviewView: View {
           }
         }
       }
+      .font(.subheadline)
+      .listSectionSpacing(12)
       .privacySensitive()
       .navigationTitle("任务详情")
       .navigationBarTitleDisplayMode(.inline)
@@ -104,7 +109,7 @@ struct TaskReviewView: View {
   @ViewBuilder
   private func requestSection(_ request: AgentInteraction, detail: SessionDetail) -> some View {
     Section(request.kind == "plan_review" ? "计划审批" : "等待处理") {
-      Text(request.title == "Implementation Plan" ? "实施计划" : request.title).font(.headline)
+      Text(request.title == "Implementation Plan" ? "实施计划" : request.title).font(.subheadline.weight(.semibold))
       if let summary = request.summary { Text(summary).textSelection(.enabled) }
       if let command = request.commandDetail { Text(command).font(.body.monospaced()).textSelection(.enabled) }
       if let path = request.artifactPath { Text(path).font(.footnote.monospaced()).textSelection(.enabled) }

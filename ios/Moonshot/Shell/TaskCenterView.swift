@@ -6,6 +6,8 @@ struct TaskCenterView: View {
   @State private var scope: TaskScope = .all
   @State private var hostFilter: UUID?
   @State private var query = ""
+  @State private var searching = false
+  @FocusState private var focusSearch: Bool
   @State private var settings = false
   @State private var activity = false
   @State private var review: HostTask?
@@ -22,7 +24,9 @@ struct TaskCenterView: View {
           taskList
         }
       }
+      .font(.subheadline)
       .navigationTitle("任务中心")
+      .navigationBarTitleDisplayMode(.inline)
       .navigationDestination(item: $handoff) { route in
         if let worker = center.worker(route.hostID) {
           ConversationView(initialSession: route.session)
@@ -39,7 +43,14 @@ struct TaskCenterView: View {
           }
           .accessibilityIdentifier("tasks.activity")
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          if !center.selected.isEmpty {
+            Button {
+              searching.toggle()
+              if !searching { query = "" }
+              focusSearch = searching
+            } label: { Label("搜索任务", systemImage: searching ? "xmark" : "magnifyingglass") }
+          }
           Button { settings = true } label: { Label("主机与通知", systemImage: "slider.horizontal.3") }
             .accessibilityIdentifier("tasks.settings")
         }
@@ -132,26 +143,36 @@ struct TaskCenterView: View {
       }
     }
     .listStyle(.insetGrouped)
-    .listSectionSpacing(15)
+    .listSectionSpacing(10)
     .refreshable { await center.refreshAll() }
-    .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索主机、项目或任务")
+    .scrollDismissesKeyboard(.interactively)
   }
 
   private var overview: some View {
     let online = center.monitored.filter { center.online($0.id) }.count
-    return VStack(alignment: .leading, spacing: 12) {
+    return VStack(alignment: .leading, spacing: 5) {
+      if searching {
+        HStack(spacing: 8) {
+          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+          TextField("搜索主机、项目或任务", text: $query).focused($focusSearch)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .submitLabel(.search)
+        }
+        .padding(10)
+        .background(.background, in: RoundedRectangle(cornerRadius: 12))
+      }
       HStack {
         Label("\(online) / \(center.selected.count) 台在线",
               systemImage: online == center.selected.count ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-          .font(.subheadline.weight(.medium))
+          .font(.footnote.weight(.medium))
           .foregroundStyle(online == center.selected.count ? Color.green : .orange)
         Spacer()
         Button("管理主机") { settings = true }
-          .font(.subheadline)
+          .font(.footnote)
           .accessibilityIdentifier("tasks.manage")
       }
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
           chip(nil)
           ForEach(center.monitored) { host in chip(host) }
         }
@@ -162,9 +183,9 @@ struct TaskCenterView: View {
             scope = section
           } label: {
             Text(section.rawValue)
-              .font(.subheadline.weight(scope == section ? .semibold : .regular))
+              .font(.footnote.weight(scope == section ? .semibold : .regular))
               .foregroundStyle(scope == section ? Color.primary : .secondary)
-              .frame(maxWidth: .infinity, minHeight: 40)
+              .frame(maxWidth: .infinity, minHeight: 31)
               .background {
                 if scope == section {
                   RoundedRectangle(cornerRadius: 11).fill(Color(uiColor: .secondarySystemGroupedBackground))
@@ -177,8 +198,8 @@ struct TaskCenterView: View {
           .accessibilityAddTraits(scope == section ? .isSelected : [])
         }
       }
-      .padding(3)
-      .background(Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 14))
+      .padding(2)
+      .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
     }
     .buttonStyle(.plain)
     .padding(.vertical, 3)
@@ -191,12 +212,12 @@ struct TaskCenterView: View {
         if let host {
           Image(systemName: center.online(host.id) ? "desktopcomputer" : "wifi.slash")
         }
-        Text(host?.name ?? "全部")
+        Text(host?.name ?? "全部主机")
       }
       .font(.footnote.weight(.medium))
       .lineLimit(1)
-      .padding(.horizontal, 11)
-      .padding(.vertical, 9)
+      .padding(.horizontal, 9)
+      .padding(.vertical, 6)
       .foregroundStyle(selected ? Color.white : .primary)
       .background(selected ? Color(uiColor: .systemIndigo) : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
       .frame(minHeight: 44)
@@ -211,7 +232,7 @@ struct TaskCenterView: View {
     return HStack(spacing: 12) {
       if syncing { ProgressView() } else { Image(systemName: "wifi.slash").foregroundStyle(.orange) }
       VStack(alignment: .leading, spacing: 3) {
-        Text("\(host.name) · \(syncing ? "正在同步" : "离线")").font(.headline)
+        Text("\(host.name) · \(syncing ? "正在同步" : "离线")").font(.subheadline.weight(.medium))
         if let date = worker.lastListSync {
           Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))")
             .font(.caption).foregroundStyle(.secondary)
@@ -271,35 +292,34 @@ private extension TaskScope {
 private struct HostTaskRow: View {
   let row: HostTask
   var body: some View {
-    HStack(alignment: .top, spacing: 11) {
+    HStack(alignment: .top, spacing: 8) {
       Image(systemName: row.scope.symbol)
-        .font(.headline)
+        .font(.subheadline.weight(.medium))
         .foregroundStyle(row.scope.color)
-        .frame(width: 34, height: 34)
-        .background(row.scope.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+        .frame(width: 19, height: 20)
         .accessibilityLabel(row.status)
-      VStack(alignment: .leading, spacing: 5) {
+      VStack(alignment: .leading, spacing: 3) {
         Text(row.session.title.isEmpty ? row.session.agent.displayName : row.session.title)
-          .font(.headline).lineLimit(2)
+          .font(.subheadline.weight(.medium)).lineLimit(2)
         Text("\(row.host.name) · \(row.session.agent.displayName) · \(row.session.shortCwd)")
-          .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+          .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         if !row.online {
           Label("离线快照", systemImage: "wifi.slash").foregroundStyle(.orange).font(.caption)
         } else if row.session.queuedCount > 0 {
           Text("\(row.session.queuedCount) 条排队中").font(.caption).foregroundStyle(.secondary)
         }
         if row.online && row.session.status == .running {
-          RunLabel(title: RunStage(session: row.session, connected: true).title).font(.subheadline).lineLimit(2)
+          RunLabel(title: RunStage(session: row.session, connected: true).title).font(.footnote).lineLimit(1)
         } else if !row.session.preview.isEmpty {
           let preview = row.session.preview
-          Text(preview).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
+          Text(preview).font(.footnote).lineLimit(1).foregroundStyle(.secondary)
         }
       }
       Spacer(minLength: 0)
       Text(row.session.updatedDate, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
     }
-    .padding(.vertical, 5)
+    .padding(.vertical, 1)
     .contentShape(Rectangle())
     .privacySensitive()
   }
@@ -320,7 +340,7 @@ private struct TaskCenterSettings: View {
               center.setSelection(ids)
             })) {
               VStack(alignment: .leading, spacing: 4) {
-                Text(host.name).font(.headline)
+                Text(host.name).font(.subheadline.weight(.medium))
                 Text("\(host.user) · \(host.shortFingerprint)").font(.caption).foregroundStyle(.secondary)
                 if let date = center.worker(host.id)?.lastListSync {
                   Text("上次同步 \(date.formatted(date: .abbreviated, time: .standard))")
@@ -344,6 +364,8 @@ private struct TaskCenterSettings: View {
         }
         TaskAlertSettings()
       }
+      .font(.subheadline)
+      .listSectionSpacing(12)
       .navigationTitle("主机与通知")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
@@ -382,6 +404,7 @@ private struct TaskActivityView: View {
           } footer: { Text("本次启动内保留最近 100 条动态。") }
         }
       }
+      .font(.subheadline)
       .navigationTitle("任务动态")
       .navigationBarTitleDisplayMode(.inline)
       .onAppear { center.markRead() }

@@ -7,39 +7,60 @@ struct HostListView: View {
     @State private var showIdentitySheet = false
     @State private var pendingDeleteHost: HostProfile?
 
+    @State private var search = ""
+
+    private var matchingHosts: [HostProfile] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return store.hosts }
+        return store.hosts.filter { host in
+            [host.name, host.user, host.mode.subtitle, host.shortFingerprint]
+                .contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
     var body: some View {
+        let hosts = matchingHosts
         NavigationStack(path: $router.aiPath) {
             List {
                 if store.hosts.isEmpty {
                     ContentUnavailableView {
-                        Label("连接 AI 主机", systemImage: "laptopcomputer")
+                        Label("连接 AI 主机", systemImage: "laptopcomputer").font(.subheadline.weight(.semibold))
                     } description: {
-                        Text("在电脑上运行 Redlander，再用配对链接管理 Codex、Antigravity 和 CodeBuddy 会话。")
+                        Text("在电脑上运行 Redlander，粘贴配对链接即可接续会话。")
+                            .font(.footnote)
                     } actions: {
                         Button("添加主机") { router.showPairSheet = true }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("ai.connect")
                     }
                     .listRowBackground(Color.clear)
+                } else if hosts.isEmpty {
+                    Text("没有匹配的主机")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
                 } else {
                     Section {
-                        ForEach(store.hosts) { host in
+                        ForEach(hosts) { host in
                             NavigationLink(value: host) {
-                                HostRowView(host: host,
-                                            connected: center.online(host.id))
+                                HostRowView(host: host, worker: center.worker(host.id),
+                                            online: center.online(host.id))
                             }
+                            .listRowInsets(EdgeInsets(top: 9, leading: 14, bottom: 9, trailing: 12))
                             .swipeActions(allowsFullSwipe: false) {
                                 Button("移除", role: .destructive) { pendingDeleteHost = host }
                             }
                         }
                     } header: {
-                        Text("已配对的主机")
+                        Text("已配对 · \(hosts.count)").font(.caption.weight(.medium))
                     } footer: {
-                        Label("连接时核对已保存的主机指纹。会话内容经过端到端加密。", systemImage: "lock.shield")
+                        Label("连接时验证指纹，会话端到端加密。", systemImage: "lock.shield").font(.caption)
                     }
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("AI 会话")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索主机、用户或地址")
             .navigationDestination(for: HostProfile.self) { host in
                 if let worker = center.worker(host.id) {
                     SessionListView(host: host)
@@ -101,7 +122,24 @@ struct HostListView: View {
 
 private struct HostRowView: View {
     let host: HostProfile
-    let connected: Bool
+    let worker: AppStore?
+    let online: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var status: String {
+        guard online, let worker else {
+            switch worker?.connectionState {
+            case .connecting: return "连接中"
+            case .failed: return "连接失败"
+            case .connected: return "正在同步"
+            default: return "未连接"
+            }
+        }
+        let waiting = worker.sessions.lazy.filter { $0.status == .waitingInput }.count
+        if waiting > 0 { return "\(waiting) 待回复" }
+        let running = worker.sessions.lazy.filter { $0.status == .running }.count
+        return running > 0 ? "\(running) 运行中" : "已连接"
+    }
 
     private var routing: String {
         switch host.mode {
@@ -111,20 +149,27 @@ private struct HostRowView: View {
     }
 
     var body: some View {
-        Label {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(host.name).font(.headline)
-                Text("\(host.user) @ \(host.mode.subtitle)")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text("\(routing)  \(host.shortFingerprint)")
-                    .font(.caption).foregroundStyle(.secondary)
-                if connected {
-                    Label("已连接", systemImage: "checkmark.circle.fill").font(.caption)
+        VStack(alignment: .leading, spacing: 3) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                Text(host.name)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 5) {
+                    Circle().fill(online ? Color.green : .secondary).frame(width: 6, height: 6)
+                    Text(status).font(.caption).foregroundStyle(.secondary)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
-            .padding(.vertical, 5)
-        } icon: {
-            Image(systemName: "desktopcomputer").foregroundStyle(.tint)
+            Text("\(host.user)@\(host.mode.subtitle)")
+                .font(.footnote).foregroundStyle(.secondary)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .truncationMode(.middle)
+            Text("\(routing) · \(host.shortFingerprint)")
+                .font(.caption).foregroundStyle(.secondary)
         }
+        .privacySensitive()
     }
 }

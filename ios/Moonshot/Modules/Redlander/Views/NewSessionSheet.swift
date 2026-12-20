@@ -35,10 +35,10 @@ struct NewSessionSheet: View {
         _cwd = State(initialValue: initialCwd ?? "")
     }
 
-    private let starterTemplates: [(title: String, icon: String, text: String)] = [
-        ("审阅变更", "doc.text.magnifyingglass", "检查 Git 状态和近期变更，列出风险与下一步建议。先不要修改文件。"),
-        ("运行测试", "checkmark.seal.fill", "运行项目测试，定位失败原因并修复失败项。"),
-        ("了解项目", "map.fill", "概括代码仓库的架构、关键模块及其职责。"),
+    private let starterTemplates: [(title: String, text: String)] = [
+        ("审阅变更", "检查 Git 状态和近期变更，列出风险与下一步建议。先不要修改文件。"),
+        ("运行测试", "运行项目测试，定位失败原因并修复失败项。"),
+        ("了解项目", "概括代码仓库的架构、关键模块及其职责。"),
     ]
 
     private var modelsForAgent: [AgentModelOption] {
@@ -59,216 +59,15 @@ struct NewSessionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let host = store.activeHost {
-                    LabeledContent("目标主机", value: host.name)
-                }
-                Section("选择 AI 助手") {
-                    HStack(spacing: 10) {
-                        ForEach(AgentKind.allCases) { kind in
-                            let info = store.runtimeInfo(for: kind)
-                            let ready = info?.controllable == true
-                            let isSelected = selectedAgent == kind
-                            Button {
-                                Haptics.selection()
-                                selectedAgent = kind
-                                syncDefaultModel(for: kind)
-                            } label: {
-                                VStack(spacing: 6) {
-                                    ZStack(alignment: .topTrailing) {
-                                        Image(systemName: kind.iconName)
-                                            .font(.system(size: 17, weight: .semibold))
-                                            .foregroundStyle(isSelected ? .white : kind.tint)
-                                            .frame(width: 38, height: 38)
-                                            .background(
-                                                isSelected ? kind.tint : kind.tint.opacity(0.14),
-                                                in: RoundedRectangle(cornerRadius: 10)
-                                            )
-                                            .fixedSize()
-                                        Circle()
-                                            .fill(ready ? Color.green : Color.orange)
-                                            .frame(width: 8, height: 8)
-                                            .offset(x: 3, y: -3)
-                                    }
-                                    Text(kind.shortBadge)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(isSelected ? kind.tint : .primary)
-                                    Text(info == nil ? "状态未知" : (ready ? "可用" : "只读"))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(
-                                    isSelected ? kind.tint.opacity(0.12) : Color(.secondarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 14)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14)
-                                        .stroke(isSelected ? kind.tint : Color.primary.opacity(0.06), lineWidth: isSelected ? 1.5 : 1)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 14))
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                    .listRowBackground(Color.clear)
-
-                    if let quota = selectedRuntime?.quota, let badge = quota.compactBadgeText {
-                        HStack(spacing: 6) {
-                            Image(systemName: "gauge.with.dots.needle.33percent")
-                                .font(.caption)
-                                .foregroundStyle(selectedAgent.tint)
-                            Text(quota.planLabel ?? selectedAgent.displayName)
-                                .font(.caption.weight(.medium))
-                            Spacer()
-                            Text(badge)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Section("任务内容") {
-                    TextField("要让 \(store.activeHost?.name ?? "主机") 做什么？", text: $prompt, axis: .vertical)
-                        .lineLimit(3...10)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(starterTemplates, id: \.title) { tpl in
-                                Button {
-                                    Haptics.selection()
-                                    prompt = tpl.text
-                                } label: {
-                                    Label(tpl.title, systemImage: tpl.icon)
-                                        .font(.subheadline.weight(.medium))
-                                        .padding(.horizontal, 9)
-                                        .frame(minHeight: 44)
-                                        .background(Color(.tertiarySystemFill), in: Capsule())
-                                }
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                    }
-                }
-
-                Section("工作目录") {
-                    TextField("/Users/you/project", text: $cwd)
-                        .font(.footnote.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-
-                    if !store.workspaces.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(store.workspaces.prefix(10), id: \.self) { path in
-                                    let normalized = path.replacingOccurrences(of: "\\", with: "/")
-                                    let label = normalized.split(separator: "/").last.map(String.init) ?? path
-                                    Button {
-                                        Haptics.selection()
-                                        cwd = path
-                                    } label: {
-                                        Label(label, systemImage: "folder.fill")
-                                            .font(.caption.weight(.medium))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(
-                                                cwd == path ? selectedAgent.tint : Color.secondary.opacity(0.14),
-                                                in: Capsule()
-                                            )
-                                            .foregroundStyle(cwd == path ? .white : .primary)
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("模型") {
-                    if !modelsForAgent.isEmpty {
-                        Picker("模型", selection: $selectedModel) {
-                            Text("默认模型 (\(selectedRuntime?.defaultModel ?? "自动"))")
-                                .tag("")
-                            ForEach(modelsForAgent) { m in
-                                HStack {
-                                    Text(m.displayName)
-                                    if let ctx = m.shortContextBadge {
-                                        Text("· \(ctx)")
-                                    }
-                                }
-                                .tag(m.id)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    TextField("输入其他模型 ID（可选）", text: $customModel)
-                        .font(.footnote.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                }
-
-                Section("附件（可选）") {
-                    HStack(spacing: 10) {
-                        Button {
-                            Haptics.selection()
-                            showPhotoPicker = true
-                        } label: {
-                            Label("照片", systemImage: "photo.on.rectangle.angled")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                        }
-                        .buttonStyle(.borderless)
-
-                        Button {
-                            Haptics.selection()
-                            showFileImporter = true
-                        } label: {
-                            Label("文件", systemImage: "doc.badge.plus")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Color(.tertiarySystemFill), in: Capsule())
-                        }
-                        .buttonStyle(.borderless)
-
-                        if UIPasteboard.general.hasImages {
-                            Button {
-                                if let img = UIPasteboard.general.image,
-                                   let att = AttachmentLoader.fromUIImage(img, filename: "clipboard-\(Int(Date().timeIntervalSince1970)).jpg")
-                                {
-                                    pendingAttachments.append(att)
-                                    Haptics.notify(.success)
-                                }
-                            } label: {
-                                Label("粘贴", systemImage: "doc.on.clipboard")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(Color(.tertiarySystemFill), in: Capsule())
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-
-                    if !pendingAttachments.isEmpty {
-                        AttachmentPreviewStrip(attachments: pendingAttachments) { target in
-                            pendingAttachments.removeAll { $0.id == target.id }
-                        }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.red)
-                            .font(.footnote)
-                    }
-                }
+                targetSection
+                promptSection
+                workspaceSection
+                modelSection
             }
+            .font(.subheadline)
+            .listSectionSpacing(12)
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(isCreating)
             .interactiveDismissDisabled(isCreating)
             .navigationTitle("新建 AI 任务")
             .navigationBarTitleDisplayMode(.inline)
@@ -289,7 +88,7 @@ struct NewSessionSheet: View {
                         }
                     }
                     .disabled(
-                        isCreating || !store.connectionState.isConnected
+                        isCreating || !selectedPhotoItems.isEmpty || !store.connectionState.isConnected
                             || (prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty)
                             || selectedRuntime?.controllable == false
                     )
@@ -352,6 +151,184 @@ struct NewSessionSheet: View {
         }
     }
 
+    private func availability(_ kind: AgentKind) -> String {
+        guard let info = store.runtimeInfo(for: kind) else { return "状态未知" }
+        return info.controllable ? "可用" : (info.installed ? "只读" : "未安装")
+    }
+
+    private var targetSection: some View {
+        Section {
+            if let host = store.activeHost {
+                LabeledContent("目标主机", value: host.name).privacySensitive()
+            }
+            Menu {
+                ForEach(AgentKind.allCases) { kind in
+                    Button {
+                        guard kind != selectedAgent else { return }
+                        Haptics.selection()
+                        selectedAgent = kind
+                        customModel = ""
+                        syncDefaultModel(for: kind)
+                    } label: {
+                        Label("\(kind.displayName) · \(availability(kind))",
+                              systemImage: selectedAgent == kind ? "checkmark" : kind.iconName)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("AI 助手").foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    Image(systemName: selectedAgent.iconName).foregroundStyle(selectedAgent.tint)
+                    Text(selectedAgent.shortBadge).fontWeight(.medium)
+                    Text(availability(selectedAgent)).font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .listRowInsets(compactInsets)
+            if let quota = selectedRuntime?.quota, let badge = quota.compactBadgeText {
+                LabeledContent(quota.planLabel ?? "额度", value: badge)
+                    .font(.footnote.monospacedDigit())
+            }
+        }
+    }
+
+    private var compactInsets: EdgeInsets {
+        EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+    }
+
+    private var promptSection: some View {
+        Section {
+            TextField("要让 \(store.activeHost?.name ?? "主机") 做什么？", text: $prompt, axis: .vertical)
+                .lineLimit(3...9)
+            HStack(spacing: 6) {
+                attachmentMenu
+                if selectedPhotoItems.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(starterTemplates, id: \.title) { tpl in
+                                Button {
+                                    Haptics.selection()
+                                    prompt = prompt.isEmpty ? tpl.text : prompt + "\n" + tpl.text
+                                } label: {
+                                    Text(tpl.title)
+                                        .font(.footnote.weight(.medium))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 5)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                } else {
+                    ProgressView("正在载入附件…").font(.footnote)
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 8))
+            if !pendingAttachments.isEmpty {
+                AttachmentPreviewStrip(attachments: pendingAttachments) { target in
+                    pendingAttachments.removeAll { $0.id == target.id }
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
+            }
+            if let errorMessage {
+                Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .font(.footnote)
+            }
+        } header: {
+            Text("任务内容").font(.caption.weight(.medium))
+        }
+    }
+
+    private var attachmentMenu: some View {
+        Menu {
+            Button { showPhotoPicker = true } label: { Label("照片", systemImage: "photo") }
+            Button { showFileImporter = true } label: { Label("文件", systemImage: "doc") }
+            if UIPasteboard.general.hasImages {
+                Button {
+                    if let img = UIPasteboard.general.image,
+                       let att = AttachmentLoader.fromUIImage(img, filename: "clipboard-\(Int(Date().timeIntervalSince1970)).jpg") {
+                        pendingAttachments.append(att)
+                        Haptics.notify(.success)
+                    }
+                } label: {
+                    Label("粘贴图片", systemImage: "doc.on.clipboard")
+                }
+            }
+        } label: {
+            Image(systemName: "paperclip")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("添加附件")
+        .disabled(!selectedPhotoItems.isEmpty)
+    }
+
+    private var workspaceSection: some View {
+        Section {
+            HStack(spacing: 4) {
+                TextField("/Users/you/project", text: $cwd)
+                    .font(.footnote.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .accessibilityLabel("工作目录")
+                if !store.workspaces.isEmpty {
+                    Menu {
+                        ForEach(store.workspaces, id: \.self) { path in
+                            Button {
+                                Haptics.selection()
+                                cwd = path
+                            } label: {
+                                Label(path, systemImage: cwd == path ? "checkmark" : "folder")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "folder")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("选择工作目录")
+                }
+            }
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 6))
+        } header: {
+            Text("工作目录").font(.caption.weight(.medium))
+        }
+    }
+
+    private var modelSection: some View {
+        Section {
+            if !modelsForAgent.isEmpty {
+                Picker("模型", selection: Binding(
+                    get: { selectedModel },
+                    set: { value in
+                        selectedModel = value
+                        customModel = ""
+                    }
+                )) {
+                    Text("默认模型 (\(selectedRuntime?.defaultModel ?? "自动"))").tag("")
+                    ForEach(modelsForAgent) { model in
+                        Text(model.displayName + (model.shortContextBadge.map { " · \($0)" } ?? ""))
+                            .tag(model.id)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            TextField("输入其他模型 ID（可选）", text: $customModel)
+                .font(.footnote.monospaced())
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+        }
+    }
+
     private func syncDefaultModel(for agent: AgentKind) {
         if let def = store.runtimeInfo(for: agent)?.defaultModel,
            store.availableModels(for: agent).contains(where: { $0.id == def })
@@ -363,6 +340,7 @@ struct NewSessionSheet: View {
     }
 
     private func submit() async {
+        guard !isCreating, selectedPhotoItems.isEmpty else { return }
         isCreating = true
         errorMessage = nil
         do {

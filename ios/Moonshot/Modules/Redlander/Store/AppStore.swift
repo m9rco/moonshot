@@ -1148,14 +1148,26 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private var drafts: [String: ConversationDraft] = [:]
+
+    func draft(for session: AgentSession) -> ConversationDraft {
+        let key = modelKey(for: session)
+        if let draft = drafts[key] { return draft }
+        drafts = drafts.filter { !$0.value.empty || $0.value.submitting }
+        let draft = ConversationDraft()
+        drafts[key] = draft
+        return draft
+    }
+
+    @discardableResult
     func sendPrompt(
         _ prompt: String,
         model: String? = nil,
         queueIfBusy: Bool = true,
         attachments: [PendingAttachment] = []
-    ) async {
+    ) async -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!trimmed.isEmpty || !attachments.isEmpty), var session = activeSession else { return }
+        guard (!trimmed.isEmpty || !attachments.isEmpty), var session = activeSession else { return false }
         let client = self.client
         conversationError = nil
         let isWaitingDesktop = session.status == .waitingInput && pendingInteraction?.requiresDesktop == true
@@ -1229,7 +1241,8 @@ final class AppStore: ObservableObject {
                 queueIfBusy: queueIfBusy,
                 attachments: payloads
             )
-            guard isViewing(session, on: client) else { return }
+            // Delivery was acknowledged even if navigation changed during the RPC.
+            guard isViewing(session, on: client) else { return true }
             if res.queued {
                 entries.removeAll { $0.id == optimisticId }
                 queuedPrompts.removeAll { $0.id == optimisticQueueId }
@@ -1299,8 +1312,9 @@ final class AppStore: ObservableObject {
                 }
                 applyQueuedPrompts(queuedPrompts)
             }
+            return true
         } catch {
-            guard isViewing(session, on: client) else { return }
+            guard isViewing(session, on: client) else { return false }
             entries.removeAll { $0.id == optimisticId }
             queuedPrompts.removeAll { $0.id == optimisticQueueId }
             if var latest = activeSession, latest.id == session.id, latest.agent == session.agent {
@@ -1312,6 +1326,7 @@ final class AppStore: ObservableObject {
                 updateSessionInList(latest)
             }
             conversationError = error.localizedDescription
+            return false
         }
     }
 

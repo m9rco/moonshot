@@ -1,6 +1,4 @@
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct ConversationView: View {
     @EnvironmentObject private var store: AppStore
@@ -8,12 +6,7 @@ struct ConversationView: View {
     var skipInitialFetch: Bool = false
 
     @State private var owner = UUID()
-    @State private var draft: String = ""
-    @State private var pendingAttachments: [PendingAttachment] = []
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var showPhotoPicker = false
-    @State private var showFileImporter = false
-    @State private var attachmentError: String? = nil
+    @State private var review: HostTask?
     @State private var showJumpToBottom = false
     @State private var showAllToolDetails = false
     @State private var didInitialScroll = false
@@ -30,22 +23,8 @@ struct ConversationView: View {
     @State private var openedFileLink: RemoteFileTarget? = nil
     @State private var selectableText: String? = nil
     @State private var scrollToBottomTrigger: Int = 0
-    @FocusState private var composerFocused: Bool
-
     private var session: AgentSession {
         store.activeSession ?? initialSession
-    }
-
-    private var activeModel: String? {
-        store.effectiveModel(for: session)
-    }
-
-    private var activeEffort: String? {
-        store.effectiveEffort(for: session)
-    }
-
-    private var activePermissionMode: String? {
-        store.effectivePermissionMode(for: session)
     }
 
     private var switchableSessions: [AgentSession] {
@@ -68,14 +47,6 @@ struct ConversationView: View {
             else if e.toolName == "ImageGen" || e.toolName == "ImageView" || e.interaction?.artifactPath != nil { count += 1 }
         }
         return count
-    }
-
-    private var availableModels: [AgentModelOption] {
-        store.availableModels(for: session.agent)
-    }
-
-    private var runtimeQuota: AgentQuotaInfo? {
-        store.runtimeInfo(for: session.agent)?.quota
     }
 
     private enum DisplayItem: Identifiable {
@@ -120,7 +91,6 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            agentTelemetryHeader
 
             if !store.taskSteps.isEmpty {
                 TaskChecklistBanner(
@@ -158,46 +128,38 @@ struct ConversationView: View {
                     handleOpenURL(url)
                 })
 
-            if let pending = store.pendingInteraction {
-                AgentInteractionCardView(
-                    interaction: pending,
-                    tint: session.agent.tint,
-                    isDocked: true,
-                    canCancelRun: session.agent != .agv,
-                    onSubmitReply: { reply in
-                        scrollToBottomTrigger += 1
-                        Task {
-                            await store.sendPrompt(
-                                reply,
-                                model: activeModel,
-                                queueIfBusy: false
-                            )
-                        }
-                    },
-                    onOpenArtifact: { path in
-                        openedFileLink = RemoteFileTarget(path: path, startLine: nil, endLine: nil)
-                    },
-                    onFocusComposer: {
-                        composerFocused = true
-                    },
-                    onCancelRun: {
-                        Task { await store.cancelActiveRun() }
-                    },
-                    onRefresh: {
-                        Task { await store.refreshActiveSession() }
+            if let pending = store.pendingInteraction, pending.pending,
+               session.status == .waitingInput, let host = store.activeHost {
+                Button {
+                    review = HostTask(host: host, session: session, online: store.connectionState.isConnected)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: pending.requiresDesktop ? "desktopcomputer" : "hand.raised")
+                            .foregroundStyle(.orange)
+                        Text(pending.requiresDesktop ? "请在电脑上确认" : "等待你处理")
+                            .font(.footnote.weight(.semibold))
+                        Text(pending.title).font(.footnote).lineLimit(1).foregroundStyle(.secondary)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right").font(.caption2)
                     }
-                )
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.systemBackground))
-                .overlay(alignment: .top) { Divider() }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.horizontal, 13).frame(minHeight: 44)
+                    .background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
+                    .padding(.horizontal, 12)
+                }
+                .buttonStyle(.plain)
             }
-
-            Divider()
-            agentComposerDock
+            if !session.archived {
+                ConversationComposer(draft: store.draft(for: session), session: session,
+                                     inspect: { showInspectorSheet = true },
+                                     sent: { scrollToBottomTrigger += 1 })
+                    .id(session.sessionListID)
+            }
+        }
+        .sheet(item: $review) { target in
+            TaskReviewView(row: target, store: store, insideConversation: true) { _ in review = nil }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .tint(.primary)
         .toolbar(.hidden, for: .tabBar)
         .navigationDestination(item: $pushedNewSession) { created in
             ConversationView(initialSession: created, skipInitialFetch: false)
@@ -207,7 +169,7 @@ struct ConversationView: View {
                 Menu {
                     if !switchableSessions.isEmpty {
                         Section("切换会话") {
-                            ForEach(switchableSessions) { target in
+                            ForEach(switchableSessions, id: \.sessionListID) { target in
                                 Button {
                                     Haptics.selection()
                                     didInitialScroll = false
@@ -239,15 +201,23 @@ struct ConversationView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(session.title.isEmpty ? session.agent.displayName : session.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
+                    VStack(spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(session.title.isEmpty ? session.agent.displayName : session.title)
+                                .font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                        }
+                        HStack(spacing: 4) {
+                            Circle().fill(store.connectionState.isConnected ? Color.green : .orange)
+                                .frame(width: 5, height: 5)
+                            Text([store.activeHost?.name, session.agent.shortBadge, session.shortCwd.split(separator: "/").last.map(String.init)]
+                                .compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption2).lineLimit(1).truncationMode(.tail)
+                        }
+                        .foregroundStyle(.secondary)
+                        .privacySensitive()
                     }
+                    .foregroundStyle(Color.primary)
                     .frame(maxWidth: 210)
                 }
             }
@@ -258,11 +228,35 @@ struct ConversationView: View {
                     workspaceInitialTab = session.cwd.isEmpty ? .session : (liveGitStatus?.isRepo == true && !(liveGitStatus?.files.isEmpty ?? true) ? .git : .session)
                     showWorkspaceExplorer = true
                 } label: {
-                    Image(systemName: "doc.text.magnifyingglass")
+                    Image(systemName: "folder")
                 }
                 .accessibilityLabel("查看变更、产物和文件")
 
                 Menu {
+                    Section(session.agent.displayName) {
+                        if let host = store.activeHost { Text(host.name + " · " + host.shortFingerprint) }
+                        if case let .connected(ms, route) = store.connectionState {
+                            Text("\(route.label) · \(ms) ms")
+                        }
+                        if let git = liveGitStatus, git.isRepo {
+                            Button {
+                                workspaceInitialTab = .git
+                                showWorkspaceExplorer = true
+                            } label: { Label("\(git.branch) · \(git.files.count) 项变更", systemImage: "arrow.triangle.branch") }
+                        }
+                        if !session.cwd.isEmpty {
+                            Button {
+                                workspaceInitialTab = .files
+                                showWorkspaceExplorer = true
+                            } label: { Label("浏览工作区", systemImage: "folder") }
+                        }
+                        if sessionArtifactCount > 0 {
+                            Button {
+                                workspaceInitialTab = .session
+                                showWorkspaceExplorer = true
+                            } label: { Label("\(sessionArtifactCount) 项产物", systemImage: "photo.stack") }
+                        }
+                    }
                     Button {
                         Haptics.selection()
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -287,26 +281,26 @@ struct ConversationView: View {
                             await refreshGitBadge(cwd: session.cwd)
                         }
                     } label: {
-                        Label("Refresh Transcript", systemImage: "arrow.clockwise")
+                        Label("刷新会话", systemImage: "arrow.clockwise")
                     }
                     if !session.cwd.isEmpty {
                         Button {
                             UIPasteboard.general.string = session.cwd
                             Haptics.notify(.success)
                         } label: {
-                            Label("Copy Workspace Path", systemImage: "folder")
+                            Label("复制工作目录", systemImage: "folder")
                         }
                     }
                     Button {
                         UIPasteboard.general.string = session.id
                         Haptics.notify(.success)
                     } label: {
-                        Label("Copy Session ID", systemImage: "number")
+                        Label("复制会话 ID", systemImage: "number")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
                 }
-                .accessibilityLabel("Session Options")
+                .accessibilityLabel("会话选项")
             }
         }
         .sheet(isPresented: $showInspectorSheet) {
@@ -359,54 +353,6 @@ struct ConversationView: View {
                 SelectableTextSheet(text: text)
             }
         }
-        .photosPicker(
-            isPresented: $showPhotoPicker,
-            selection: $selectedPhotoItems,
-            maxSelectionCount: 5,
-            matching: .any(of: [.images, .videos])
-        )
-        .onChange(of: selectedPhotoItems) { _, items in
-            guard !items.isEmpty else { return }
-            Task {
-                for (idx, item) in items.enumerated() {
-                    do {
-                        if let att = try await AttachmentLoader.fromPhotosItem(item, index: idx) {
-                            pendingAttachments.append(att)
-                        }
-                    } catch {
-                        attachmentError = error.localizedDescription
-                    }
-                }
-                selectedPhotoItems = []
-            }
-        }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case let .success(urls):
-                for url in urls.prefix(5) {
-                    do {
-                        let att = try AttachmentLoader.fromFileURL(url)
-                        pendingAttachments.append(att)
-                    } catch {
-                        attachmentError = error.localizedDescription
-                    }
-                }
-            case let .failure(err):
-                attachmentError = err.localizedDescription
-            }
-        }
-        .alert("Attachment Error", isPresented: Binding(
-            get: { attachmentError != nil },
-            set: { if !$0 { attachmentError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(attachmentError ?? "")
-        }
         .task {
             store.conversationOwner = owner
             didInitialScroll = false
@@ -438,146 +384,14 @@ struct ConversationView: View {
         }
     }
 
-    // MARK: - Top Telemetry Strip (Agent + Live Git + Artifacts + Context Gauge + Route)
-
-    private var agentTelemetryHeader: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                if let host = store.activeHost {
-                    Label(host.name, systemImage: "desktopcomputer")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .privacySensitive()
-                }
-                Label(session.agent.shortBadge, systemImage: session.agent.iconName)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(session.agent.tint.opacity(0.15), in: Capsule())
-                    .foregroundStyle(session.agent.tint)
-
-                if let git = liveGitStatus, git.isRepo {
-                    Button {
-                        Haptics.impact(.light)
-                        workspaceInitialTab = .git
-                        showWorkspaceExplorer = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(git.files.isEmpty ? Color.secondary : Color.purple)
-                            Text(git.branch.isEmpty ? "git" : git.branch)
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            if !git.files.isEmpty {
-                                Text("\(git.files.count)")
-                                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(Color.purple, in: Capsule())
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            (git.files.isEmpty ? Color(.tertiarySystemFill) : Color.purple.opacity(0.12)),
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
-                } else if !session.cwd.isEmpty {
-                    Button {
-                        Haptics.impact(.light)
-                        workspaceInitialTab = .files
-                        showWorkspaceExplorer = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.blue)
-                            Text(session.shortCwd)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(Color(.tertiarySystemFill).opacity(0.8), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if sessionArtifactCount > 0 {
-                    Button {
-                        Haptics.impact(.light)
-                        workspaceInitialTab = .session
-                        showWorkspaceExplorer = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "photo.stack.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.teal)
-                            Text("\(sessionArtifactCount)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.teal)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(Color.teal.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // Interactive Context Length Pill
-                if let ctx = session.contextUsage, ctx.usedTokens > 0 {
-                    Button {
-                        Haptics.impact(.light)
-                        showInspectorSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            ContextRingIcon(fraction: ctx.usageFraction ?? 0.1, color: ctx.meterColor)
-                            Text(ctx.percentInt.map { "\(TokenFormatter.compact(ctx.usedTokens)) · \($0)%" } ?? TokenFormatter.compact(ctx.usedTokens))
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(ctx.meterColor)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(ctx.meterColor.opacity(0.12), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if case let .connected(ms, route) = store.connectionState {
-                    HStack(spacing: 3) {
-                        Image(systemName: route.isLAN ? "bolt.fill" : "cloud.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(route.isLAN ? .green : .blue)
-                        Text("\(ms)ms")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 6)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-        }
-        .background(.ultraThinMaterial)
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
-
     private var archivedSessionBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "archivebox.fill")
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Archived Session")
+                Text("会话已归档")
                     .font(.caption.weight(.bold))
-                Text("Restore to bring it back to your active list.")
+                Text("恢复后可继续使用此会话。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -641,7 +455,7 @@ struct ConversationView: View {
         HStack(spacing: 8) {
             if case .connecting = store.connectionState {
                 ProgressView().scaleEffect(0.75)
-                Text(store.connectionStatusDetail ?? "Reconnecting E2E tunnel…")
+                Text(store.connectionStatusDetail ?? "正在重新连接…")
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                 Spacer()
@@ -668,7 +482,7 @@ struct ConversationView: View {
                     }
                 }
                 Spacer()
-                Button("Reconnect") {
+                Button("重新连接") {
                     Haptics.impact(.medium)
                     Task { await store.reconnectIfNeeded() }
                 }
@@ -730,10 +544,10 @@ struct ConversationView: View {
                                             if store.isLoadingEarlierEntries {
                                                 ProgressView()
                                                     .scaleEffect(0.75)
-                                                Text("Loading earlier messages…")
+                                                Text("正在加载…")
                                             } else {
                                                 Image(systemName: "clock.arrow.circlepath")
-                                                Text("Load Earlier Messages")
+                                                Text("加载更早消息")
                                             }
                                         }
                                         .font(.caption.weight(.semibold))
@@ -759,24 +573,8 @@ struct ConversationView: View {
                                         entry: entry,
                                         agent: session.agent,
                                         onSelectText: { text in selectableText = text },
-                                        onSubmitInteraction: { reply in
-                                            scrollToBottomTrigger += 1
-                                            Task {
-                                                await store.sendPrompt(
-                                                    reply,
-                                                    model: activeModel,
-                                                    queueIfBusy: false
-                                                )
-                                            }
-                                        },
                                         onOpenArtifact: { path in
                                             openedFileLink = RemoteFileTarget(path: path, startLine: nil, endLine: nil)
-                                        },
-                                        onFocusComposer: {
-                                            composerFocused = true
-                                        },
-                                        onCancelRun: {
-                                            Task { await store.cancelActiveRun() }
                                         },
                                         onOpenSubagent: { childId, title in
                                             Haptics.impact(.light)
@@ -876,8 +674,8 @@ struct ConversationView: View {
                             .onAppear { showJumpToBottom = false }
                             .onDisappear { showJumpToBottom = true }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 17)
+                    .padding(.vertical, 10)
                 }
                 .refreshable {
                     Haptics.impact(.light)
@@ -904,6 +702,7 @@ struct ConversationView: View {
                     }
                 }
                 .onChange(of: store.streamingBuffer) { _, _ in
+                    guard !showJumpToBottom, !store.isLoadingEarlierEntries else { return }
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
                 .onChange(of: scrollToBottomTrigger) { _, _ in
@@ -932,7 +731,7 @@ struct ConversationView: View {
                                 Image(systemName: "arrow.down.circle.fill")
                                     .font(.title2)
                                     .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, session.agent.tint)
+                                    .foregroundStyle(Color(uiColor: .systemBackground), Color.primary)
                                     .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
                                 if !store.queuedPrompts.isEmpty {
                                     Text("\(store.queuedPrompts.count)")
@@ -973,389 +772,6 @@ struct ConversationView: View {
         .padding(.top, 48)
     }
 
-    // MARK: - Refactored Agent Composer Dock (Model Switcher + Quota + Actions + Queueable Input)
-
-    private var agentComposerDock: some View {
-        let trimmedDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasPayload = !trimmedDraft.isEmpty || !pendingAttachments.isEmpty
-        let isRunning = session.status == .running
-        let isWaitingDesktop = session.status == .waitingInput
-            && store.pendingInteraction?.requiresDesktop == true
-        let canStopRun = isRunning && session.agent != .agv
-
-        return VStack(spacing: 8) {
-            // Pending file/image attachment strip
-            if !pendingAttachments.isEmpty {
-                AttachmentPreviewStrip(attachments: pendingAttachments) { target in
-                    pendingAttachments.removeAll { $0.id == target.id }
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Agent Control HUD Bar
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 7) {
-                    // 1. Live Model Switcher Menu
-                    Menu {
-                        if availableModels.isEmpty {
-                            Text("使用默认模型")
-                        } else {
-                            ForEach(availableModels) { m in
-                                Button {
-                                    Haptics.selection()
-                                    store.setModelOverride(m.id, for: session)
-                                } label: {
-                                    let ctxLabel = m.shortContextBadge.map { " (\($0))" } ?? ""
-                                    if activeModel == m.id {
-                                        Label("\(m.displayName)\(ctxLabel)", systemImage: "checkmark")
-                                    } else {
-                                        Text("\(m.displayName)\(ctxLabel)")
-                                    }
-                                }
-                            }
-                        }
-                        Divider()
-                        Button {
-                            showInspectorSheet = true
-                        } label: {
-                            Label("模型和额度详情", systemImage: "slider.horizontal.3")
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "cpu")
-                                .font(.caption2)
-                            Text(activeModel ?? "默认模型")
-                                .font(.caption.weight(.semibold).monospaced())
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5.5)
-                        .background(session.agent.tint.opacity(0.13), in: Capsule())
-                        .foregroundStyle(session.agent.tint)
-                    }
-
-                    // 2. Reasoning Effort Picker (Codex & CodeBuddy)
-                    if session.agent == .codex || session.agent == .codebuddy {
-                        Menu {
-                            Button {
-                                Haptics.selection()
-                                store.setEffortOverride(nil, for: session)
-                            } label: {
-                                if activeEffort == nil {
-                                    Label("默认推理强度", systemImage: "checkmark")
-                                } else {
-                                    Text("默认推理强度")
-                                }
-                            }
-                            ForEach(["low", "medium", "high", "xhigh"], id: \.self) { level in
-                                Button {
-                                    Haptics.selection()
-                                    store.setEffortOverride(level, for: session)
-                                } label: {
-                                    let label = level == "xhigh" ? "Extra High" : level.capitalized
-                                    if activeEffort == level {
-                                        Label(label, systemImage: "checkmark")
-                                    } else {
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "brain")
-                                    .font(.caption2)
-                                Text(activeEffort?.uppercased() ?? "推理强度")
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                activeEffort != nil ? Color.purple.opacity(0.14) : Color(.tertiarySystemFill),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(activeEffort != nil ? .purple : .primary)
-                        }
-                    }
-
-                    // 2b. Mode Picker (CodeBuddy Auto / Plan)
-                    if session.agent == .codebuddy {
-                        Menu {
-                            ForEach([("auto", "Auto"), ("plan", "Plan Mode"), ("default", "Default")], id: \.0) { val, title in
-                                Button {
-                                    Haptics.selection()
-                                    store.setPermissionModeOverride(val == "default" ? nil : val, for: session)
-                                } label: {
-                                    let selected = (val == "default" && activePermissionMode == nil) || activePermissionMode == val
-                                    if selected {
-                                        Label(title, systemImage: "checkmark")
-                                    } else {
-                                        Text(title)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: activePermissionMode == "plan" ? "list.bullet.clipboard" : "bolt.shield")
-                                    .font(.caption2)
-                                Text(activePermissionMode == "plan" ? "Plan" : "Auto")
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                activePermissionMode == "plan" ? Color.orange.opacity(0.15) : Color(.tertiarySystemFill),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(activePermissionMode == "plan" ? .orange : .primary)
-                        }
-                    }
-
-                    // 3. Credits / Quota Pill
-                    if let quota = runtimeQuota, let badge = quota.compactBadgeText {
-                        Button {
-                            Haptics.impact(.light)
-                            showInspectorSheet = true
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: quota.creditsRemaining != nil ? "creditcard.fill" : "gauge.medium")
-                                    .font(.caption2)
-                                Text(badge)
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(.primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    // 3. Quick Agent Commands Menu
-                    Menu {
-                        Button {
-                            Haptics.selection()
-                            draft = "Continue"
-                        } label: {
-                            Label("继续", systemImage: "play.fill")
-                        }
-                        Button {
-                            Haptics.selection()
-                            draft = "/compact"
-                        } label: {
-                            Label("压缩上下文 (/compact)", systemImage: "arrow.down.right.and.arrow.up.left")
-                        }
-                        Button {
-                            Haptics.selection()
-                            draft = "Summarize current progress and next steps"
-                        } label: {
-                            Label("总结进度", systemImage: "text.justify.left")
-                        }
-                        Button {
-                            Haptics.selection()
-                            draft = "Run tests and verify all checks pass"
-                        } label: {
-                            Label("测试并验证", systemImage: "checkmark.seal.fill")
-                        }
-                        Divider()
-                        Button {
-                            Haptics.impact(.light)
-                            newSessionAgent = session.agent
-                            newSessionCwd = session.cwd
-                            showNewSessionSheet = true
-                        } label: {
-                            Label("在当前目录新建会话", systemImage: "plus.bubble.fill")
-                        }
-                    } label: {
-                        Label("操作", systemImage: "bolt.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(.primary)
-                    }
-
-                    // 4. Quick New Session Button
-                    Button {
-                        Haptics.impact(.light)
-                        newSessionAgent = session.agent
-                        newSessionCwd = session.cwd
-                        showNewSessionSheet = true
-                    } label: {
-                        Label("新建", systemImage: "plus.bubble")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5.5)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 12)
-            }
-
-            // Input Field + Attachment Picker + Send / Queue / Stop Controls
-            HStack(alignment: .bottom, spacing: 8) {
-                // Attach photo / file / clipboard image
-                Menu {
-                    Button {
-                        Haptics.selection()
-                        showPhotoPicker = true
-                    } label: {
-                        Label("照片与视频", systemImage: "photo.on.rectangle.angled")
-                    }
-                    Button {
-                        Haptics.selection()
-                        showFileImporter = true
-                    } label: {
-                        Label("选择文件…", systemImage: "doc.badge.plus")
-                    }
-                    if UIPasteboard.general.hasImages {
-                        Button {
-                            if let img = UIPasteboard.general.image {
-                                let ts = Int(Date().timeIntervalSince1970)
-                                if let att = AttachmentLoader.fromUIImage(img, filename: "clipboard-\(ts).jpg") {
-                                    pendingAttachments.append(att)
-                                    Haptics.notify(.success)
-                                }
-                            }
-                        } label: {
-                            Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
-                        }
-                    }
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "paperclip")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(pendingAttachments.isEmpty ? Color.secondary : session.agent.tint)
-                            .frame(width: 36, height: 36)
-                            .background(Color(.secondarySystemBackground), in: Circle())
-                            .overlay(
-                                Circle()
-                                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                            )
-                        if !pendingAttachments.isEmpty {
-                            Text("\(pendingAttachments.count)")
-                                .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 4)
-                                .frame(minWidth: 16, minHeight: 16)
-                                .background(session.agent.tint, in: Capsule())
-                                .offset(x: 4, y: -4)
-                        }
-                    }
-                }
-                .accessibilityLabel("添加文件或照片")
-
-                TextField(
-                    isWaitingDesktop
-                        ? "加入队列，等待桌面确认…"
-                        : (isRunning ? "给 \(session.agent.shortBadge) 补充说明…" : "发给 \(session.agent.displayName)…"),
-                    text: $draft,
-                    axis: .vertical
-                )
-                .lineLimit(1...6)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20)
-                        .stroke(
-                            hasPayload
-                                ? session.agent.tint.opacity(0.45)
-                                : Color.primary.opacity(0.08),
-                            lineWidth: 1
-                        )
-                )
-                .focused($composerFocused)
-
-                if canStopRun {
-                    // Compact stop control alongside the live chat Send button
-                    Button {
-                        Haptics.notify(.warning)
-                        Task { await store.cancelActiveRun() }
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: hasPayload ? 32 : 36, height: hasPayload ? 32 : 36)
-                            .background(.red, in: Circle())
-                    }
-                    .accessibilityLabel("停止运行")
-
-                    if hasPayload {
-                        Button {
-                            Haptics.impact(.medium)
-                            let text = draft
-                            let files = pendingAttachments
-                            draft = ""
-                            pendingAttachments = []
-                            composerFocused = false
-                            scrollToBottomTrigger += 1
-                            Task { await store.sendPrompt(text, queueIfBusy: true, attachments: files) }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.body.weight(.bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 38, height: 38)
-                                .background(session.agent.tint.gradient, in: Circle())
-                        }
-                        .accessibilityLabel("发送补充说明")
-                        .transition(.scale.combined(with: .opacity))
-                    }
-                } else {
-                    Button {
-                        Haptics.impact(.medium)
-                        let text = draft
-                        let files = pendingAttachments
-                        draft = ""
-                        pendingAttachments = []
-                        composerFocused = false
-                        scrollToBottomTrigger += 1
-                        Task { await store.sendPrompt(text, queueIfBusy: true, attachments: files) }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.body.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(
-                                hasPayload ? AnyShapeStyle(session.agent.tint.gradient) : AnyShapeStyle(Color.gray.opacity(0.35)),
-                                in: Circle()
-                            )
-                    }
-                    .disabled(!hasPayload)
-                }
-            }
-            .animation(.spring(duration: 0.2), value: hasPayload)
-            .padding(.horizontal, 12)
-        }
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-}
-
-// MARK: - Context Ring Micro-Indicator
-
-private struct ContextRingIcon: View {
-    let fraction: Double
-    let color: Color
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(color.opacity(0.25), lineWidth: 2)
-            Circle()
-                .trim(from: 0, to: min(1.0, max(0.05, fraction)))
-                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .frame(width: 11, height: 11)
-    }
 }
 
 // MARK: - Inline Queued Chat Bubble (Native Chatbox Feel)
@@ -1522,7 +938,7 @@ private struct ToolStepGroupView: View {
     }
 
     private var recentLiveSteps: [TranscriptEntry] {
-        Array(entries.suffix(5))
+        Array(entries.suffix(3))
     }
 
     private var groupImages: [InlineMediaRef] {
@@ -1548,106 +964,51 @@ private struct ToolStepGroupView: View {
                     expanded.toggle()
                 }
             } label: {
-                HStack(spacing: 8) {
-                    if isActiveTail {
-                        ProgressView()
-                            .scaleEffect(0.68)
-                            .tint(agent.tint)
-                    } else {
-                        Image(systemName: "gearshape.2.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .medium))
+                    Text(summaryTitle)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    if let first = entries.first?.timestampMs, let last = entries.last?.timestampMs, last > first {
+                        Text(Duration.seconds(Double(last - first) / 1000).formatted(.time(pattern: .minuteSecond)))
+                            .font(.caption.monospacedDigit())
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        RunLabel(title: summaryTitle, moving: isActiveTail)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(isActiveTail ? .primary : .secondary)
-                            .lineLimit(1)
-                        if !isActiveTail, !expanded, let latest = entries.last {
-                            Text(stepSubtitle(for: latest))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    (isActiveTail ? agent.tint.opacity(0.10) : Color(.tertiarySystemFill).opacity(0.65)),
-                    in: RoundedRectangle(cornerRadius: 12)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12)
-                        .stroke(isActiveTail ? agent.tint.opacity(0.28) : Color.clear, lineWidth: 1)
-                )
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 33)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            // Live real-time progress feed for active runs (MCP calls, subagents, shell, reasoning)
             if isActiveTail && !expanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(recentLiveSteps.enumerated()), id: \.element.id) { idx, step in
-                        let isNewest = idx == recentLiveSteps.count - 1
-                        HStack(alignment: .center, spacing: 8) {
-                            Image(systemName: stepIcon(for: step))
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(stepColor(for: step))
-                                .frame(width: 20, height: 20)
-                                .background(stepColor(for: step).opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-
-                            VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Text(step.toolName ?? (step.kind == .thinking ? "思考" : "执行步骤"))
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(isNewest ? .primary : .secondary)
-                                        .lineLimit(1)
-                                    if let st = step.status, !st.isEmpty, st != "completed" {
-                                        Text(st)
-                                            .font(.system(size: 9, weight: .semibold))
-                                            .foregroundStyle(stepColor(for: step))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(stepColor(for: step).opacity(0.12), in: Capsule())
-                                    }
-                                }
-                                Text(stepSubtitle(for: step))
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(isNewest ? .secondary : .tertiary)
+                Button {
+                    expanded = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(recentLiveSteps) { step in
+                            HStack(spacing: 7) {
+                                Image(systemName: stepIcon(for: step))
+                                    .font(.caption2)
+                                    .frame(width: 15)
+                                Text(step.toolName ?? (step.kind == .thinking ? "思考" : "操作"))
+                                    .font(.footnote.weight(.medium))
                                     .lineLimit(1)
-                            }
-
-                            Spacer(minLength: 4)
-
-                            if let ms = step.timestampMs, ms > 0 {
-                                Text(Date(timeIntervalSince1970: Double(ms) / 1000.0).formatted(date: .omitted, time: .shortened))
-                                    .font(.system(size: 9).monospacedDigit())
-                                    .foregroundStyle(.tertiary)
+                                Text(stepSubtitle(for: step)).font(.caption).lineLimit(1)
+                                Spacer(minLength: 0)
+                                if step.status == "failed" || step.status == "error" {
+                                    Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+                                }
                             }
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            isNewest ? Color(.secondarySystemBackground) : Color(.secondarySystemBackground).opacity(0.55),
-                            in: RoundedRectangle(cornerRadius: 10)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(isNewest ? stepColor(for: step).opacity(0.28) : Color.primary.opacity(0.04), lineWidth: 1)
-                        )
                     }
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 15)
+                    .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1).padding(.leading, 3) }
+                    .contentShape(Rectangle())
                 }
-                .padding(.leading, 4)
-                .onTapGesture {
-                    Haptics.selection()
-                    withAnimation(.spring(duration: 0.22)) {
-                        expanded = true
-                    }
-                }
+                .buttonStyle(.plain)
             }
 
             if !expanded && !groupImages.isEmpty {
@@ -1692,25 +1053,13 @@ private struct ToolStepGroupView: View {
         return "wrench.and.screwdriver.fill"
     }
 
-    private func stepColor(for step: TranscriptEntry) -> Color {
-        if step.kind == .thinking { return .purple }
-        if step.kind == .fileChange { return .blue }
-        let name = (step.toolName ?? "").lowercased()
-        if name.contains("mcp") { return .cyan }
-        if name.contains("subagent") { return .orange }
-        if name.contains("image") { return .green }
-        return .indigo
-    }
 }
 
 private struct EntryBubbleView: View {
     let entry: TranscriptEntry
     let agent: AgentKind
     var onSelectText: ((String) -> Void)? = nil
-    var onSubmitInteraction: ((String) -> Void)? = nil
     var onOpenArtifact: ((String) -> Void)? = nil
-    var onFocusComposer: (() -> Void)? = nil
-    var onCancelRun: (() -> Void)? = nil
     var onOpenSubagent: ((String, String) -> Void)? = nil
 
     @State private var expanded = false
@@ -1725,18 +1074,13 @@ private struct EntryBubbleView: View {
     var body: some View {
         switch entry.kind {
         case .user:
-            let userBubbleShape = UnevenRoundedRectangle(
-                topLeadingRadius: 18,
-                bottomLeadingRadius: 18,
-                bottomTrailingRadius: 5,
-                topTrailingRadius: 18
-            )
+            let userBubbleShape = RoundedRectangle(cornerRadius: 17, style: .continuous)
             HStack {
                 Spacer(minLength: 42)
                 VStack(alignment: .trailing, spacing: 4) {
                     RichMessageView(text: entry.text)
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 8)
                         .background(Color(uiColor: .label).opacity(0.075), in: userBubbleShape)
                         .contextMenu {
                             Button {
@@ -1754,111 +1098,55 @@ private struct EntryBubbleView: View {
                             }
                         }
 
-                    HStack(spacing: 4) {
-                        if let m = entry.model, !m.isEmpty {
-                            Text(m)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.tertiary)
-                        }
-                        if entry.status == "sending" {
-                            ProgressView().scaleEffect(0.55)
-                            Text("Sending…")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        } else {
-                            if let formattedTime {
-                                Text(formattedTime)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
+                    if entry.status == "sending" {
+                        RunLabel(title: "正在发送").font(.caption2)
                     }
-                    .padding(.trailing, 4)
                 }
             }
 
         case .assistant:
-            // Full-width assistant layout (avatar header on top) so Markdown tables & code get maximum horizontal width!
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: agent.iconName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(agent.tint)
-                        .frame(width: 20, height: 20)
-                        .background(agent.tint.opacity(0.14), in: Circle())
-                    Text(agent.displayName)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    if let model = entry.model, !model.isEmpty {
-                        Text(model)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                RichMessageView(text: entry.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .contextMenu {
+                        Button { UIPasteboard.general.string = entry.text } label: {
+                            Label("复制", systemImage: "doc.on.doc")
+                        }
+                        if let onSelectText {
+                            Button { onSelectText(entry.text) } label: { Label("选择文本", systemImage: "text.cursor") }
+                        }
+                        if let formattedTime { Text(formattedTime) }
                     }
-                    Spacer()
-                    if let formattedTime {
-                        Text(formattedTime)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                if let path = entry.interaction?.artifactPath, let onOpenArtifact {
+                    Button { onOpenArtifact(path) } label: {
+                        Label((path as NSString).lastPathComponent, systemImage: "doc")
+                            .font(.footnote).lineLimit(1)
                     }
-                    if let onSelectText {
+                }
+                if entry.interaction == nil {
+                    HStack(spacing: 14) {
                         Button {
+                            UIPasteboard.general.string = entry.text
+                            copied = true
                             Haptics.selection()
-                            onSelectText(entry.text)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied = false }
                         } label: {
-                            Image(systemName: "text.cursor")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(minHeight: 28)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Select Text")
-                    }
-                    Button {
-                        UIPasteboard.general.string = entry.text
-                        Haptics.notify(.success)
-                        withAnimation { copied = true }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            withAnimation { copied = false }
+                        .accessibilityLabel(copied ? "已复制" : "复制")
+                        if let onSelectText {
+                            Button { onSelectText(entry.text) } label: {
+                                Image(systemName: "text.cursor").frame(minHeight: 28)
+                            }
+                            .accessibilityLabel("选择文本")
                         }
-                    } label: {
-                        Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
-                            .font(.caption2)
-                            .foregroundStyle(copied ? .green : .secondary)
                     }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 4)
-
-                RichMessageView(text: entry.text)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                if let interaction = entry.interaction {
-                    AgentInteractionCardView(
-                        interaction: interaction,
-                        tint: agent.tint,
-                        isDocked: false,
-                        canCancelRun: agent != .agv,
-                        onSubmitReply: { reply in
-                            onSubmitInteraction?(reply)
-                        },
-                        onOpenArtifact: { path in
-                            onOpenArtifact?(path)
-                        },
-                        onFocusComposer: {
-                            onFocusComposer?()
-                        },
-                        onCancelRun: {
-                            onCancelRun?()
-                        }
-                    )
-                }
             }
-
         case .thinking:
             DisclosureGroup(isExpanded: $expanded) {
                 Text(entry.text)
@@ -1904,7 +1192,7 @@ private struct EntryBubbleView: View {
                         Button {
                             onOpenSubagent(subThreadId, entry.text)
                         } label: {
-                            Label("Open Subagent Thread", systemImage: "arrow.up.right.square.fill")
+                            Label("打开子任务", systemImage: "arrow.up.right.square.fill")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                         }
@@ -1916,7 +1204,7 @@ private struct EntryBubbleView: View {
                             Haptics.selection()
                             onOpenArtifact(openablePath)
                         } label: {
-                            Label("Open File: \((openablePath as NSString).lastPathComponent)", systemImage: "doc.text.magnifyingglass")
+                            Label("打开文件 \((openablePath as NSString).lastPathComponent)", systemImage: "doc.text.magnifyingglass")
                                 .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
@@ -2094,406 +1382,6 @@ private struct EntryBubbleView: View {
         case .toolResult: return .teal
         default: return .indigo
         }
-    }
-}
-
-// MARK: - Interactive Agent Feedback / Choice / Approval Card
-
-private struct AgentInteractionCardView: View {
-    let interaction: AgentInteraction
-    let tint: Color
-    let isDocked: Bool
-    var canCancelRun: Bool = true
-    let onSubmitReply: (String) -> Void
-    let onOpenArtifact: (String) -> Void
-    let onFocusComposer: () -> Void
-    let onCancelRun: () -> Void
-    var onRefresh: (() -> Void)? = nil
-
-    @State private var selections: [Int: Set<String>] = [:]
-    @State private var isExpanded = true
-    @State private var copiedDetail = false
-    @State private var hasSubmitted = false
-    @State private var isRefreshing = false
-
-    private var accentColor: Color {
-        switch interaction.kind {
-        case "desktop_approval": return .orange
-        case "plan_review": return .green
-        default: return interaction.requiresDesktop ? .orange : tint
-        }
-    }
-
-    private var headerIcon: String {
-        switch interaction.kind {
-        case "desktop_approval": return "hand.raised.fill"
-        case "plan_review": return "checkmark.seal.fill"
-        default: return interaction.requiresDesktop ? "desktopcomputer" : "questionmark.bubble.fill"
-        }
-    }
-
-    private var isSingleOneTapQuestion: Bool {
-        interaction.questions.count == 1 && !(interaction.questions[0].multiSelect)
-    }
-
-    private var desktopNoticeText: String {
-        if interaction.kind == "question" {
-            return "Waiting for your selection in Desktop UI. Messages sent here will queue until resolved."
-        }
-        return "Waiting for Allow / Deny in Desktop UI. Messages sent here will queue until resolved."
-    }
-
-    private func submitOnce(_ reply: String) {
-        guard !hasSubmitted, !interaction.requiresDesktop else { return }
-        hasSubmitted = true
-        onSubmitReply(reply)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: headerIcon)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(accentColor)
-                Text(interaction.title)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                if interaction.pending {
-                    Text("待处理")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(accentColor, in: Capsule())
-                }
-                Spacer()
-                if isDocked {
-                    Button {
-                        withAnimation(.spring(duration: 0.2)) {
-                            isExpanded.toggle()
-                        }
-                    } label: {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if !isDocked || isExpanded {
-                if let summary = interaction.summary, !summary.isEmpty {
-                    Text(summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(isDocked ? 5 : 10)
-                }
-
-                if let cmd = interaction.commandDetail, !cmd.isEmpty {
-                    HStack(alignment: .top, spacing: 6) {
-                        Text(cmd)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.primary)
-                            .lineLimit(3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button {
-                            UIPasteboard.general.string = cmd
-                            Haptics.notify(.success)
-                            copiedDetail = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                                copiedDetail = false
-                            }
-                        } label: {
-                            Image(systemName: copiedDetail ? "checkmark" : "doc.on.doc")
-                                .font(.caption2)
-                                .foregroundStyle(copiedDetail ? .green : .secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(8)
-                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
-                }
-
-                if let path = interaction.artifactPath, !path.isEmpty {
-                    Button {
-                        Haptics.selection()
-                        onOpenArtifact(path)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "doc.richtext")
-                                .font(.caption)
-                            Text((path.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            Spacer()
-                            Text("Preview")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 9))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if interaction.requiresDesktop {
-                    HStack(alignment: .top, spacing: 6) {
-                        Image(systemName: "desktopcomputer")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .padding(.top, 1)
-                        Text(desktopNoticeText)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                // Multiple-choice / single-choice questions
-                if !interaction.questions.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(interaction.questions.enumerated()), id: \.offset) { qIdx, q in
-                            VStack(alignment: .leading, spacing: 6) {
-                                if interaction.questions.count > 1 || !isDocked {
-                                    Text(interaction.questions.count > 1 ? "\(qIdx + 1). \(q.question)" : q.question)
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                }
-                                if interaction.requiresDesktop {
-                                    // Read-only preview when the agent blocks on Desktop UI modal
-                                    ForEach(q.options) { opt in
-                                        HStack(spacing: 8) {
-                                            Image(systemName: opt.recommended ? "star.fill" : "circle")
-                                                .font(.caption2)
-                                                .foregroundStyle(opt.recommended ? .orange : .secondary)
-                                            Text(opt.label)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .multilineTextAlignment(.leading)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(Color(.systemBackground).opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
-                                    }
-                                } else if q.options.isEmpty {
-                                    Button {
-                                        Haptics.selection()
-                                        onFocusComposer()
-                                    } label: {
-                                        Label("Type Reply…", systemImage: "keyboard")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                } else {
-                                    ForEach(q.options) { opt in
-                                        let isSelected = selections[qIdx]?.contains(opt.submitValue) == true
-                                        Button {
-                                            Haptics.impact(.light)
-                                            if isSingleOneTapQuestion {
-                                                submitOnce(opt.submitValue)
-                                            } else {
-                                                var set = selections[qIdx] ?? []
-                                                if q.multiSelect {
-                                                    if set.contains(opt.submitValue) {
-                                                        set.remove(opt.submitValue)
-                                                    } else {
-                                                        set.insert(opt.submitValue)
-                                                    }
-                                                } else {
-                                                    set = [opt.submitValue]
-                                                }
-                                                selections[qIdx] = set
-                                            }
-                                        } label: {
-                                            HStack(spacing: 8) {
-                                                if !isSingleOneTapQuestion {
-                                                    Image(systemName: q.multiSelect
-                                                          ? (isSelected ? "checkmark.square.fill" : "square")
-                                                          : (isSelected ? "largecircle.fill.circle" : "circle"))
-                                                        .font(.caption)
-                                                        .foregroundStyle(isSelected ? accentColor : .secondary)
-                                                } else {
-                                                    Image(systemName: opt.recommended ? "star.fill" : "arrow.right.circle.fill")
-                                                        .font(.caption)
-                                                        .foregroundStyle(opt.recommended ? .orange : accentColor)
-                                                }
-                                                Text(opt.label)
-                                                    .font(.caption.weight(opt.recommended || isSelected ? .semibold : .regular))
-                                                    .foregroundStyle(.primary)
-                                                    .multilineTextAlignment(.leading)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                                if opt.recommended {
-                                                    Text("Recommended")
-                                                        .font(.system(size: 9, weight: .bold))
-                                                        .foregroundStyle(.orange)
-                                                        .padding(.horizontal, 5)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.orange.opacity(0.14), in: Capsule())
-                                                }
-                                            }
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 8)
-                                            .background(
-                                                (isSelected ? accentColor.opacity(0.14) : Color(.systemBackground)),
-                                                in: RoundedRectangle(cornerRadius: 10)
-                                            )
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10)
-                                                    .stroke(isSelected ? accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 1)
-                                            )
-                                        }
-                                        .buttonStyle(.plain)
-                                        .disabled(hasSubmitted)
-                                    }
-                                }
-                            }
-                        }
-
-                        if !interaction.requiresDesktop && !isSingleOneTapQuestion {
-                            HStack(spacing: 8) {
-                                Button {
-                                    Haptics.notify(.success)
-                                    let formatted = formatMultiQuestionReply()
-                                    if !formatted.isEmpty {
-                                        submitOnce(formatted)
-                                    }
-                                } label: {
-                                    Label(hasSubmitted ? "Sent" : "Submit Selected", systemImage: hasSubmitted ? "checkmark" : "paperplane.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(accentColor)
-                                .controlSize(.small)
-                                .disabled(hasSubmitted || selections.values.allSatisfy(\.isEmpty))
-
-                                Button {
-                                    Haptics.selection()
-                                    onFocusComposer()
-                                } label: {
-                                    Text("Other…")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(hasSubmitted)
-                            }
-                        }
-                    }
-                }
-
-                // Quick 1-tap action buttons:
-                // - Interactive cards (`!requiresDesktop`): Proceed / Request Changes with double-tap protection.
-                // - Desktop-gated cards (`requiresDesktop`): Refresh status (plus Stop only on agents that support remote cancel).
-                //   Never render chat-reply actions on desktop-gated cards (prevents queue spam even against older host agents).
-                let showInteractiveActions = !interaction.requiresDesktop && !interaction.actions.isEmpty
-                let showDesktopControls = interaction.requiresDesktop && (onRefresh != nil || canCancelRun)
-                if showInteractiveActions || showDesktopControls {
-                    HStack(spacing: 8) {
-                        if showInteractiveActions {
-                            ForEach(interaction.actions) { action in
-                                if action.recommended {
-                                    Button {
-                                        Haptics.notify(.success)
-                                        if action.submitValue.isEmpty {
-                                            onFocusComposer()
-                                        } else {
-                                            submitOnce(action.submitValue)
-                                        }
-                                    } label: {
-                                        Label(hasSubmitted ? "Sent" : action.label, systemImage: "checkmark.circle.fill")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(accentColor)
-                                    .controlSize(.small)
-                                    .disabled(hasSubmitted)
-                                } else {
-                                    Button {
-                                        Haptics.impact(.light)
-                                        if action.submitValue.isEmpty {
-                                            onFocusComposer()
-                                        } else {
-                                            submitOnce(action.submitValue)
-                                        }
-                                    } label: {
-                                        Text(action.label)
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .disabled(hasSubmitted)
-                                }
-                            }
-                        }
-                        if interaction.requiresDesktop {
-                            if let onRefresh {
-                                Button {
-                                    guard !isRefreshing else { return }
-                                    isRefreshing = true
-                                    Haptics.selection()
-                                    onRefresh()
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                                        isRefreshing = false
-                                    }
-                                } label: {
-                                    Label(isRefreshing ? "Checking…" : "Refresh Status", systemImage: "arrow.clockwise")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(isRefreshing)
-                            }
-                            if canCancelRun {
-                                Button(role: .destructive) {
-                                    Haptics.notify(.warning)
-                                    onCancelRun()
-                                } label: {
-                                    Label("Stop", systemImage: "stop.fill")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(accentColor.opacity(0.28), lineWidth: 1)
-        )
-        .onChange(of: interaction) { _, _ in
-            hasSubmitted = false
-            selections = [:]
-        }
-    }
-
-    private func formatMultiQuestionReply() -> String {
-        var lines: [String] = []
-        for (idx, q) in interaction.questions.enumerated() {
-            guard let picked = selections[idx], !picked.isEmpty else { continue }
-            let ordered = q.options.map(\.submitValue).filter { picked.contains($0) }
-            let joined = ordered.isEmpty ? picked.sorted().joined(separator: ", ") : ordered.joined(separator: ", ")
-            if interaction.questions.count == 1 {
-                lines.append(joined)
-            } else {
-                lines.append("A\(idx + 1): \(joined)")
-            }
-        }
-        return lines.joined(separator: "\n")
     }
 }
 

@@ -67,7 +67,15 @@ final class MultiHostTests: XCTestCase {
     for (name, body) in [("检查家庭备份","家里已检查"),("审阅合并请求","办公室已检查"),("排查服务延迟","服务器已检查")] {
       tap(item(name))
       XCTAssertTrue(contains(body).waitForExistence(timeout: 9))
-      if name == "审阅合并请求" { capture("handoff") }
+      let input = app.descendants(matching: .any)["conversation.input"].firstMatch
+      XCTAssertTrue(input.waitForExistence(timeout: 6))
+      if name == "审阅合并请求" {
+        capture("handoff")
+        tap(input)
+        input.typeText("Office draft")
+      } else {
+        XCTAssertFalse((input.value as? String ?? "").contains("Office draft"))
+      }
       tap(app.navigationBars.buttons["BackButton"])
     }
     tap(app.buttons["tasks.scope.待处理"])
@@ -110,6 +118,19 @@ final class MultiHostTests: XCTestCase {
     tap(app.buttons["tasks.scope.进行中"])
     tap(item("审阅合并请求"))
     XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 8))
+    let restored = app.descendants(matching: .any)["conversation.input"].firstMatch
+    XCTAssertTrue(restored.waitForExistence(timeout: 5))
+    XCTAssertTrue((restored.value as? String ?? "").contains("Office draft"))
+    tap(app.navigationBars.buttons["BackButton"])
+    tap(app.tabBars.buttons["AI 会话"])
+    capture("hosts")
+    tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "办公室")).firstMatch)
+    XCTAssertTrue(app.buttons["ai.sessions.new"].waitForExistence(timeout: 8))
+    capture("sessions")
+    tap(app.buttons["ai.sessions.new"])
+    XCTAssertTrue(app.navigationBars["新建 AI 任务"].waitForExistence(timeout: 5))
+    capture("compose")
+    tap(app.buttons["取消"])
     #else
     throw XCTSkip("Simulator only.")
     #endif

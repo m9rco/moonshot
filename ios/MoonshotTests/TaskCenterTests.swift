@@ -112,6 +112,20 @@ final class TaskCenterTests: XCTestCase {
     XCTAssertFalse(detail.allowsTaskReply)
   }
 
+  func testDraftIsolationByHostProviderAndSession() {
+    let store = AppStore(prepareDevice: false)
+    let a = host("a")
+    store.activeHost = a
+    let task = session(.running)
+    let draft = store.draft(for: task)
+    draft.text = "A"
+    XCTAssertTrue(store.draft(for: session(.idle, agent: .agv)).empty)
+    store.activeHost = host("b")
+    XCTAssertTrue(store.draft(for: task).empty)
+    store.activeHost = a
+    XCTAssertEqual(store.draft(for: session(.idle)).text, "A")
+  }
+
   func testStagePrioritizesConnectionThenApprovalThenStreamAndActiveSteps() {
     let running = session(.running)
     let tool = TranscriptEntry(id: "4", kind: .toolCall, text: "", toolName: "git", toolArgs: nil,

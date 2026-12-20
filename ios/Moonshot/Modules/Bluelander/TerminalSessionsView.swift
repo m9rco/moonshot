@@ -162,6 +162,7 @@ final class SessionListModel: ObservableObject {
 struct TerminalSessionsView: View {
   @Environment(\.sessionListAvailable) private var workspaceAvailable
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
   let client: ClientProfile
   @StateObject private var directory = SessionListModel()
   @State private var query = ""
@@ -193,19 +194,22 @@ struct TerminalSessionsView: View {
       }
       if directory.sessions.isEmpty {
         if directory.loading {
-          ProgressView("正在读取会话…").frame(maxWidth: .infinity)
+          ProgressView("正在读取会话…").font(.footnote).frame(maxWidth: .infinity)
             .listRowBackground(Color.clear)
         } else if directory.failure == nil {
           emptyDirectory
         }
       } else if matches.isEmpty {
-        ContentUnavailableView {
-          Label("没找到匹配的会话", systemImage: "magnifyingglass")
-        } description: {
-          Text("换个会话名或工作目录试试。")
-        } actions: {
-          Button("清除搜索") { query = "" }
+        VStack(spacing: 5) {
+          Text("没找到匹配的会话").font(.subheadline.weight(.semibold))
+          Text("换个会话名或工作目录试试。").font(.footnote).foregroundStyle(.secondary)
+          Button { query = "" } label: {
+            Text("清除搜索").font(.subheadline).frame(minHeight: 44)
+          }
+          .buttonStyle(.borderless)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
         .listRowBackground(Color.clear)
       } else {
         Section("tmux 会话") {
@@ -214,6 +218,7 @@ struct TerminalSessionsView: View {
       }
     }
       .listStyle(.insetGrouped)
+      .listSectionSpacing(12)
       .navigationTitle(client.name)
       .navigationBarTitleDisplayMode(.inline)
       .searchable(text: $query, prompt: "会话名或工作目录")
@@ -275,35 +280,41 @@ struct TerminalSessionsView: View {
   }
 
   private var emptyDirectory: some View {
-    ContentUnavailableView {
-      Label("还没有会话", systemImage: "terminal")
-    } description: {
+    VStack(spacing: 6) {
+      Text("还没有会话").font(.subheadline.weight(.semibold))
       Text("在「\(client.name)」上新建 tmux 会话，随时从手机接着工作。")
-    } actions: {
+        .font(.footnote).foregroundStyle(.secondary)
       Button { creatingSession = true } label: {
         Label("新建 tmux 会话", systemImage: "plus")
+          .font(.subheadline.weight(.medium))
+          .frame(minHeight: 32)
       }
       .buttonStyle(.borderedProminent)
       .accessibilityIdentifier("sessions.create.empty")
     }
+    .multilineTextAlignment(.center)
+    .frame(maxWidth: .infinity)
     .listRowBackground(Color.clear)
   }
 
   private func failureSection(_ reason: String) -> some View {
     Section {
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 3) {
         Label(directory.sessions.isEmpty ? "无法读取会话" : "刷新失败，显示上次读取的会话",
               systemImage: "exclamationmark.triangle")
           .font(.subheadline.weight(.semibold))
         Text(reason).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
       }
-      .padding(.vertical, 4)
       Button { Task { await refresh() } } label: {
-        Label("重新读取", systemImage: "arrow.clockwise")
+        Label("重新读取", systemImage: "arrow.clockwise").font(.subheadline)
       }
       .disabled(directory.loading)
       if directory.sessions.isEmpty {
-        NavigationLink("打开兼容终端") { TerminalView(client: client, session: nil) }
+        NavigationLink {
+          TerminalView(client: client, session: nil)
+        } label: {
+          Text("打开兼容终端").font(.subheadline)
+        }
       }
     }
   }
@@ -314,22 +325,29 @@ struct TerminalSessionsView: View {
       TerminalView(client: client, session: session)
     } label: {
       Label {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(session.name).font(.body.monospaced().weight(.medium))
-          if let path = session.directory, !path.isEmpty {
-            Text(path).font(.footnote.monospaced()).foregroundStyle(.secondary)
-              .lineLimit(2).truncationMode(.middle)
-          }
+        VStack(alignment: .leading, spacing: 2) {
+          let name = Text(session.name).font(.subheadline.monospaced().weight(.medium))
           if let activity {
-            Text(activity.title).font(.caption.weight(.semibold)).foregroundStyle(.tint)
+            let status = Text(activity.title).font(.caption.weight(.medium)).foregroundStyle(.tint)
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 8) { name; status }
+              VStack(alignment: .leading, spacing: 2) { name; status }
+            }
+          } else {
+            name
           }
-        }.padding(.vertical, 6)
+          if let path = session.directory, !path.isEmpty {
+            Text(path).font(.caption.monospaced()).foregroundStyle(.secondary)
+              .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
+          }
+        }
       } icon: {
-        sessionActivityIcon(activity)
+        sessionActivityIcon(activity).font(.subheadline)
       }
       .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
       .contentShape(Rectangle())
     }
+    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
     .contextMenu {
       Button("复制会话名称") { UIPasteboard.general.string = session.name }
       if let path = session.directory, !path.isEmpty {
@@ -359,6 +377,7 @@ struct TerminalSessionsView: View {
 
 private struct BluelanderNewSessionSheet: View {
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.dynamicTypeSize) private var typeSize
   let client: ClientProfile
   let recentDirectories: [String]
   let onCreated: (RemoteSession, Bool) -> Void
@@ -374,21 +393,21 @@ private struct BluelanderNewSessionSheet: View {
       Form {
         Section {
           TextField("会话名称", text: $name)
-            .font(.body.monospaced())
+            .font(.subheadline.monospaced())
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .disabled(submitting)
           TextField("工作目录，如 ~/work", text: $directory)
-            .font(.body.monospaced())
+            .font(.subheadline.monospaced())
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .disabled(submitting)
           Toggle("创建后立即打开终端", isOn: $openImmediately)
+            .font(.subheadline)
             .disabled(submitting)
-        } header: {
-          Text("新建 tmux 会话")
         } footer: {
           Text("名称不能包含冒号或英文句点。留空时由 tmux 自动编号，目录默认使用主目录。")
+            .font(.caption)
         }
 
         if !recentDirectories.isEmpty {
@@ -398,13 +417,14 @@ private struct BluelanderNewSessionSheet: View {
                 directory = dir
                 errorMessage = nil
               } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                   Image(systemName: directory == dir ? "checkmark.circle.fill" : "folder")
+                    .font(.footnote)
                     .foregroundStyle(.tint)
                   Text(dir)
                     .font(.caption.monospaced())
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.middle)
                 }
               }
@@ -421,6 +441,7 @@ private struct BluelanderNewSessionSheet: View {
           }
         }
       }
+      .listSectionSpacing(12)
       .navigationTitle("新建会话")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
