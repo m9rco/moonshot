@@ -10,6 +10,9 @@ final class TaskCenter: ObservableObject {
   @Published private(set) var history = TaskHistory()
   @Published private(set) var focusedID: UUID?
   @Published private(set) var profiles: [HostProfile] = []
+  @Published private(set) var floating: FloatingConversations
+  weak var reader: ConversationReading?
+  @Published private(set) var restoring: HostTaskID?
   private var workers: [UUID: AppStore] = [:]
   private var loops: [UUID: Task<Void, Never>] = [:]
   @Published private(set) var active = false
@@ -20,6 +23,7 @@ final class TaskCenter: ObservableObject {
 
   init(defaults: UserDefaults = .standard, alerts: TaskAlerts? = nil, island: TaskIsland? = nil) {
     self.defaults = defaults
+    floating = FloatingConversations(defaults: defaults)
     self.alerts = alerts
     self.island = island
     selected = Set((defaults.stringArray(forKey: Self.selectionKey) ?? []).compactMap(UUID.init(uuidString:)))
@@ -38,10 +42,12 @@ final class TaskCenter: ObservableObject {
   func synchronize(with catalog: AppStore) {
     let saved = catalog.hosts
     let valid = Set(saved.map(\.id))
+    if !floating.isEmpty { floating.retainHosts(valid) }
     for (id, worker) in workers {
       guard let host = saved.first(where: { $0.id == id }), let bound = worker.hosts.first,
             host.pin == bound.pin, host.mode == bound.mode else {
         stop(id)
+        floating.forgetHost(id)
         worker.retire()
         workers[id] = nil
         if focusedID == id { focusedID = nil }
@@ -59,6 +65,55 @@ final class TaskCenter: ObservableObject {
     }
     if profiles != saved { profiles = saved }
     setSelection(selected.intersection(valid))
+  }
+
+  var floatingRows: [HostTask] {
+    floating.rows(hosts: profiles, online: online)
+  }
+
+  func removeFloat(_ id: HostTaskID) {
+    if restoring == id { restoring = nil }
+    if !floating.isEmpty { _ = floating.take(id) }
+  }
+
+  func resumePosition(for session: AgentSession, on worker: AppStore) -> ConversationPosition {
+    guard let id = worker.hostBinding, workers[id] === worker, !floating.isEmpty else { return .init() }
+    return floating.take(HostTaskID(hostID: id, session: session)) ?? .init()
+  }
+
+  @discardableResult
+  func minimize(_ reading: ConversationReading) -> Bool {
+    guard reader === reading, let id = reading.hostID, let worker = workers[id],
+          worker.conversationOwner == reading.owner, worker.activeHost?.id == id,
+          let session = worker.activeSession else { return false }
+    return floating.park(session, on: id, position: reading.position(limit: worker.loadedEntryLimit))
+  }
+
+  func restoreFloat(_ item: HostTask, router: MoonshotRouter) async {
+    let id = item.id
+    guard restoring == nil, floating.contains(id), let worker = workers[id.hostID],
+          let host = profiles.first(where: { $0.id == id.hostID }),
+          host.pin == item.host.pin, host.mode == item.host.mode else { return }
+    restoring = id
+    defer { if restoring == id { restoring = nil } }
+    let owner = reader?.owner
+    let tab = router.selectedTab
+    if !online(host.id) { await worker.connect(to: host, preserveSessionState: true) }
+    guard restoring == id, workers[host.id] === worker, floating.contains(id),
+          reader?.owner == owner, tab == router.selectedTab, !Task.isCancelled else { return }
+    guard online(host.id) else {
+      router.bannerMessage = "主机暂时无法连接，已保留浮窗。"
+      return
+    }
+    let target = worker.sessions.first(where: id.matches) ?? item.session
+    guard !target.archived else { removeFloat(id); return }
+    if let reader, !minimize(reader) {
+      router.bannerMessage = "请先返回会话列表，再打开浮窗中的对话。"
+      return
+    }
+    focus(host.id)
+    router.taskConversation = nil
+    router.open(host, session: target, restoring: true)
   }
 
   func focus(_ id: UUID) {
@@ -186,7 +241,9 @@ final class TaskCenter: ObservableObject {
 
   private func synced(_ id: UUID) {
     objectWillChange.send()
-    guard selected.contains(id), let worker = workers[id], let host = worker.activeHost else { return }
+    guard let worker = workers[id], let host = worker.activeHost, host.id == id else { return }
+    if !floating.isEmpty { floating.reconcile(worker.sessions, on: id) }
+    guard selected.contains(id) else { return }
     guard active || alerts == nil else { return }
     observe(host, sessions: worker.sessions)
     updateIsland()

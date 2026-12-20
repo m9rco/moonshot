@@ -14,6 +14,7 @@ final class ConversationDraft: ObservableObject {
 
 struct ConversationComposer: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var router: MoonshotRouter
     @ObservedObject var draft: ConversationDraft
     let session: AgentSession
     let inspect: () -> Void
@@ -94,6 +95,9 @@ struct ConversationComposer: View {
         .padding(.top, 5)
         .padding(.bottom, 6)
         .photosPicker(isPresented: $showPhotos, selection: $photos, maxSelectionCount: 5, matching: .any(of: [.images, .videos]))
+        .onChange(of: router.drawer) { _, drawer in
+            if drawer != nil { focused = false }
+        }
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             let target = draft

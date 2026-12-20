@@ -1032,7 +1032,7 @@ final class AppStore: ObservableObject {
         return result
     }
 
-    func openSession(_ session: AgentSession) async {
+    func openSession(_ session: AgentSession, entryLimit: Int = 150) async {
         let client = self.client
         activeSession = session
         entries = cachedEntriesBySession[modelKey(for: session)] ?? []
@@ -1040,7 +1040,7 @@ final class AppStore: ObservableObject {
         liveFocus = session.liveFocus
         taskSteps = []
         queuedPrompts = []
-        loadedEntryLimit = 150
+        loadedEntryLimit = min(2000, max(150, entryLimit))
         isLoadingEarlierEntries = false
         hasReachedHistoryStart = false
         streamingBuffer = ""

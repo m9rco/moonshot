@@ -4,14 +4,13 @@ struct TaskCenterView: View {
   @EnvironmentObject private var center: TaskCenter
   @ObservedObject var router: MoonshotRouter
   @State private var scope: TaskScope = .all
-  @State private var hostFilter: UUID?
+  private var hostFilter: UUID? { router.taskFilter.hostID }
   @State private var query = ""
   @State private var searching = false
   @FocusState private var focusSearch: Bool
   @State private var settings = false
   @State private var activity = false
   @State private var review: HostTask?
-  @State private var handoff: HostConversation?
 
   private var hosts: [HostProfile] { center.monitored.filter { hostFilter == nil || $0.id == hostFilter } }
 
@@ -27,7 +26,7 @@ struct TaskCenterView: View {
       .font(.subheadline)
       .navigationTitle("任务中心")
       .navigationBarTitleDisplayMode(.inline)
-      .navigationDestination(item: $handoff) { route in
+      .navigationDestination(item: $router.taskConversation) { route in
         if let worker = center.worker(route.hostID) {
           ConversationView(initialSession: route.session)
             .environmentObject(worker)
@@ -37,6 +36,20 @@ struct TaskCenterView: View {
         }
       }
       .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          if !center.selected.isEmpty {
+            Button {
+              focusSearch = false
+              router.drawer = .tasks(scope, query)
+            } label: {
+              Label("筛选主机和助手", systemImage: "sidebar.left")
+            }
+            .accessibilityIdentifier("tasks.drawer")
+          }
+        }
+        ToolbarItem(placement: .principal) {
+          if !center.selected.isEmpty { taskTitle }
+        }
         ToolbarItem(placement: .topBarLeading) {
           Button { activity = true } label: {
             Label("任务动态", systemImage: center.history.unread > 0 ? "bell.badge.fill" : "bell")
@@ -79,7 +92,8 @@ struct TaskCenterView: View {
         if id == nil, let request = router.taskDestination { follow(request) }
       }
       .onChange(of: center.selected) { _, selection in
-        if let id = hostFilter, !selection.contains(id) { hostFilter = nil }
+        if let id = hostFilter, !selection.contains(id) { router.taskFilter.hostID = nil }
+        if selection.isEmpty, case .tasks = router.drawer { router.drawer = nil }
         if let review, !selection.contains(review.host.id) { self.review = nil }
       }
     }
@@ -89,14 +103,14 @@ struct TaskCenterView: View {
     // Don't discard an unsent approval when a notification arrives over its sheet.
     guard review == nil else { return }
     router.taskDestination = nil
-    let canOpenDetail = !settings && !activity && handoff == nil
+    let canOpenDetail = !settings && !activity && router.taskConversation == nil
     settings = false
     activity = false
-    handoff = nil
+    router.taskConversation = nil
     query = ""
     searching = false
     focusSearch = false
-    hostFilter = request.hostID.flatMap { center.selected.contains($0) ? $0 : nil }
+    router.taskFilter = TaskFilter(hostID: request.hostID.flatMap { center.selected.contains($0) ? $0 : nil })
     scope = request.scope
     if canOpenDetail, let hostFilter, let key = request.fingerprint,
        let match = center.rows.first(where: {
@@ -126,7 +140,7 @@ struct TaskCenterView: View {
 
   private var taskList: some View {
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let rows = center.rows.filter { (hostFilter == nil || $0.host.id == hostFilter) && $0.matches(search) }
+    let rows = center.rows.filter { router.taskFilter.matches($0) && $0.matches(search) }
     let groups = Dictionary(grouping: rows, by: \.scope)
     let disconnected = hosts.filter { !center.online($0.id) }
     let showHosts = (scope == .all || scope == .failures) && !disconnected.isEmpty
@@ -176,8 +190,7 @@ struct TaskCenterView: View {
   }
 
   private var overview: some View {
-    let online = center.monitored.filter { center.online($0.id) }.count
-    return VStack(alignment: .leading, spacing: 5) {
+    VStack(alignment: .leading, spacing: 5) {
       if searching {
         HStack(spacing: 8) {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -187,22 +200,6 @@ struct TaskCenterView: View {
         }
         .padding(10)
         .background(.background, in: RoundedRectangle(cornerRadius: 12))
-      }
-      HStack {
-        Label("\(online) / \(center.selected.count) 台在线",
-              systemImage: online == center.selected.count ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-          .font(.footnote.weight(.medium))
-          .foregroundStyle(online == center.selected.count ? Color.green : .orange)
-        Spacer()
-        Button("管理主机") { settings = true }
-          .font(.footnote)
-          .accessibilityIdentifier("tasks.manage")
-      }
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) {
-          chip(nil)
-          ForEach(center.monitored) { host in chip(host) }
-        }
       }
       HStack(spacing: 2) {
         ForEach(TaskScope.allCases) { section in
@@ -232,26 +229,20 @@ struct TaskCenterView: View {
     .padding(.vertical, 3)
   }
 
-  private func chip(_ host: HostProfile?) -> some View {
-    let selected = host?.id == hostFilter
-    return Button { hostFilter = host?.id } label: {
-      HStack(spacing: 6) {
-        if let host {
-          Image(systemName: center.online(host.id) ? "desktopcomputer" : "wifi.slash")
-        }
-        Text(host?.name ?? "全部主机")
+  private var taskTitle: some View {
+    let online = hosts.filter { center.online($0.id) }.count
+    let label = hostFilter == nil ? "全部主机" : hosts.first?.name
+    let subtitle = [label, router.taskFilter.agent?.shortBadge, "\(online)/\(hosts.count) 在线"]
+      .compactMap { $0 }.joined(separator: " · ")
+    return VStack(spacing: 2) {
+      Text("任务中心").font(.subheadline.weight(.semibold))
+      HStack(spacing: 4) {
+        Circle().fill(online == hosts.count ? Color.green : .orange).frame(width: 5, height: 5)
+        Text(subtitle).font(.caption2).lineLimit(1).truncationMode(.middle)
       }
-      .font(.footnote.weight(.medium))
-      .lineLimit(1)
-      .padding(.horizontal, 9)
-      .padding(.vertical, 6)
-      .foregroundStyle(selected ? Color.white : .primary)
-      .background(selected ? Color(uiColor: .systemIndigo) : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
-      .frame(minHeight: 44)
-      .contentShape(Rectangle())
+      .foregroundStyle(.secondary)
     }
-    .accessibilityAddTraits(selected ? .isSelected : [])
-    .accessibilityIdentifier("tasks.host.\(host?.id.uuidString ?? "all")")
+    .privacySensitive()
   }
 
   private func connection(_ host: HostProfile, _ worker: AppStore) -> some View {
@@ -283,7 +274,7 @@ struct TaskCenterView: View {
       return
     }
     center.focus(current.id)
-    handoff = HostConversation(hostID: current.id, session: item)
+    router.taskConversation = HostConversation(hostID: current.id, session: item)
   }
 }
 

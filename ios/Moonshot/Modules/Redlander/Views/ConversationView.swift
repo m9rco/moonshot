@@ -1,14 +1,33 @@
 import SwiftUI
 
+/// The shell keeps a weak reference only while this conversation is visible.
+@MainActor
+final class ConversationReading: ObservableObject {
+    let owner = UUID()
+    var hostID: UUID?
+    var visibleID: String?
+    @Published var choice: ConversationChoice?
+    @Published var awayFromBottom = false
+    @Published var expandedTools = false
+
+    func position(limit: Int) -> ConversationPosition {
+        ConversationPosition(anchor: awayFromBottom ? visibleID : nil, entryLimit: limit,
+                             expandedTools: expandedTools)
+    }
+}
+
 struct ConversationView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var router: MoonshotRouter
+    @EnvironmentObject private var center: TaskCenter
+    @Environment(\.dismiss) private var dismiss
     let initialSession: AgentSession
     var skipInitialFetch: Bool = false
 
-    @State private var owner = UUID()
+    @StateObject private var reading = ConversationReading()
+    @State private var initialAnchor: String?
+    @State private var opened = 0
     @State private var review: HostTask?
-    @State private var showJumpToBottom = false
-    @State private var showAllToolDetails = false
     @State private var didInitialScroll = false
     @State private var showInspectorSheet = false
     @State private var showWorkspaceExplorer = false
@@ -25,19 +44,6 @@ struct ConversationView: View {
     @State private var scrollToBottomTrigger: Int = 0
     private var session: AgentSession {
         store.activeSession ?? initialSession
-    }
-
-    private var switchableSessions: [AgentSession] {
-        store.sessions
-            .filter { !($0.id == session.id && $0.agent == session.agent) }
-            .sorted { lhs, rhs in
-                let lp = lhs.status == .waitingInput ? 0 : (lhs.status == .running ? 1 : 2)
-                let rp = rhs.status == .waitingInput ? 0 : (rhs.status == .running ? 1 : 2)
-                if lp != rp { return lp < rp }
-                return lhs.updatedAtMs > rhs.updatedAtMs
-            }
-            .prefix(10)
-            .map { $0 }
     }
 
     private var sessionArtifactCount: Int {
@@ -63,7 +69,7 @@ struct ConversationView: View {
 
     /// Groups consecutive thinking/tool steps into a sleek collapsible pill when in Clean Mode.
     private var displayItems: [DisplayItem] {
-        if showAllToolDetails {
+        if reading.expandedTools {
             return store.entries.map { .single($0) }
         }
         var out: [DisplayItem] = []
@@ -165,41 +171,25 @@ struct ConversationView: View {
             ConversationView(initialSession: created, skipInitialFetch: false)
         }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    if center.minimize(reading) {
+                        Haptics.selection()
+                        dismiss()
+                    }
+                } label: {
+                    Image(systemName: "pip.enter")
+                }
+                .accessibilityLabel("收起到浮窗")
+                .accessibilityHint("返回上一级，保留草稿和远端任务")
+                .accessibilityIdentifier("conversation.minimize")
+                .disabled(session.archived || session.id.hasPrefix("pending-") || store.activeSession == nil)
+            }
             ToolbarItem(placement: .principal) {
-                Menu {
-                    if !switchableSessions.isEmpty {
-                        Section("切换会话") {
-                            ForEach(switchableSessions, id: \.sessionListID) { target in
-                                Button {
-                                    Haptics.selection()
-                                    didInitialScroll = false
-                                    liveGitStatus = nil
-                                    Task {
-                                        await store.openSession(target)
-                                        await refreshGitBadge(cwd: target.cwd)
-                                    }
-                                } label: {
-                                    let statusIcon = target.status == .waitingInput
-                                        ? "hand.raised.fill"
-                                        : (target.status == .running ? "bolt.fill" : target.agent.iconName)
-                                    Label(
-                                        "[\(target.agent.shortBadge)] \(target.title)",
-                                        systemImage: statusIcon
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Section {
-                        Button {
-                            Haptics.impact(.light)
-                            newSessionAgent = session.agent
-                            newSessionCwd = session.cwd
-                            showNewSessionSheet = true
-                        } label: {
-                            Label("在当前目录新建会话", systemImage: "plus.bubble")
-                        }
-                    }
+                Button {
+                    guard let host = store.hostBinding, center.reader === reading else { return }
+                    Haptics.selection()
+                    router.drawer = .sessions(host: host, owner: reading.owner)
                 } label: {
                     VStack(spacing: 1) {
                         HStack(spacing: 4) {
@@ -220,6 +210,8 @@ struct ConversationView: View {
                     .foregroundStyle(Color.primary)
                     .frame(maxWidth: 210)
                 }
+                .accessibilityIdentifier("conversation.drawer")
+                .accessibilityHint("打开会话抽屉，可搜索或新建会话")
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -260,12 +252,12 @@ struct ConversationView: View {
                     Button {
                         Haptics.selection()
                         withAnimation(.easeInOut(duration: 0.2)) {
-                            showAllToolDetails.toggle()
+                            reading.expandedTools.toggle()
                         }
                     } label: {
                         Label(
-                            showAllToolDetails ? "折叠工具步骤" : "展开工具步骤",
-                            systemImage: showAllToolDetails ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
+                            reading.expandedTools ? "折叠工具步骤" : "展开工具步骤",
+                            systemImage: reading.expandedTools ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
                         )
                     }
                     Button {
@@ -354,12 +346,29 @@ struct ConversationView: View {
             }
         }
         .task {
-            store.conversationOwner = owner
-            didInitialScroll = false
-            if !skipInitialFetch {
-                await store.openSession(initialSession)
+            reading.hostID = store.hostBinding
+            center.reader = reading
+            store.conversationOwner = reading.owner
+            await display(initialSession, skipFetch: skipInitialFetch && store.activeSession?.sessionListID == initialSession.sessionListID)
+        }
+        .onChange(of: reading.choice) { _, choice in
+            guard let choice else { return }
+            reading.choice = nil
+            guard center.reader === reading, store.conversationOwner == reading.owner else { return }
+            switch choice {
+            case .create:
+                newSessionAgent = session.agent
+                newSessionCwd = session.cwd
+                showNewSessionSheet = true
+            case .select(let key):
+                guard key != session.sessionListID,
+                      let target = store.sessions.first(where: { $0.sessionListID == key }) else { return }
+                if let hostID = reading.hostID, center.floating.contains(HostTaskID(hostID: hostID, session: target)) {
+                    center.minimize(reading)
+                }
+                liveGitStatus = nil
+                Task { await display(target) }
             }
-            await refreshGitBadge(cwd: session.cwd)
         }
         .onChange(of: session.status) { oldStatus, newStatus in
             if oldStatus == .running && newStatus == .idle {
@@ -367,12 +376,29 @@ struct ConversationView: View {
             }
         }
         .onDisappear {
+            if case let .sessions(_, owner) = router.drawer, owner == reading.owner { router.drawer = nil }
+            if center.reader === reading { center.reader = nil }
             Task {
-                guard store.conversationOwner == owner else { return }
+                guard store.conversationOwner == reading.owner else { return }
                 store.conversationOwner = nil
                 await store.closeActiveSession()
             }
         }
+    }
+
+    private func display(_ target: AgentSession, skipFetch: Bool = false) async {
+        guard store.conversationOwner == reading.owner else { return }
+        let position = center.resumePosition(for: target, on: store)
+        initialAnchor = position.anchor
+        reading.visibleID = nil
+        reading.expandedTools = position.expandedTools
+        reading.awayFromBottom = position.anchor != nil
+        didInitialScroll = false
+        if !skipFetch { await store.openSession(target, entryLimit: position.entryLimit) }
+        guard !Task.isCancelled, store.conversationOwner == reading.owner,
+              store.activeSession?.sessionListID == target.sessionListID else { return }
+        opened += 1
+        await refreshGitBadge(cwd: target.cwd)
     }
 
     private func refreshGitBadge(cwd: String) async {
@@ -565,7 +591,7 @@ struct ConversationView: View {
                                 .padding(.bottom, 4)
                             }
 
-                            let lastGroupId = (session.status == .running && !showAllToolDetails) ? displayItems.last?.id : nil
+                            let lastGroupId = (session.status == .running && !reading.expandedTools) ? displayItems.last?.id : nil
                             ForEach(displayItems) { item in
                                 switch item {
                                 case let .single(entry):
@@ -671,12 +697,14 @@ struct ConversationView: View {
                         Color.clear
                             .frame(height: 10)
                             .id("bottom-anchor")
-                            .onAppear { showJumpToBottom = false }
-                            .onDisappear { showJumpToBottom = true }
+                            .onAppear { reading.awayFromBottom = false }
+                            .onDisappear { reading.awayFromBottom = true }
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, 17)
                     .padding(.vertical, 10)
                 }
+                .scrollPosition(id: $reading.visibleID, anchor: .top)
                 .refreshable {
                     Haptics.impact(.light)
                     await store.openSession(session)
@@ -684,25 +712,23 @@ struct ConversationView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: store.entries.count) { _, newCount in
                     guard newCount > 0 else { return }
-                    if !didInitialScroll {
-                        didInitialScroll = true
-                        proxy.scrollTo("bottom-anchor", anchor: .bottom)
-                    }
+                    if initialAnchor == nil { scrollOnOpen(proxy) }
                 }
+                .onChange(of: opened) { _, _ in scrollOnOpen(proxy) }
                 .onChange(of: store.entries.last?.id) { oldLast, newLast in
-                    guard didInitialScroll, newLast != nil, newLast != oldLast, !store.isLoadingEarlierEntries, !showJumpToBottom else { return }
+                    guard didInitialScroll, newLast != nil, newLast != oldLast, !store.isLoadingEarlierEntries, !reading.awayFromBottom else { return }
                     withAnimation(.easeOut(duration: 0.22)) {
                         proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
                 }
                 .onChange(of: store.entries.last?.text) { _, _ in
-                    guard didInitialScroll, session.status == .running, !showJumpToBottom else { return }
+                    guard didInitialScroll, session.status == .running, !reading.awayFromBottom else { return }
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
                 }
                 .onChange(of: store.streamingBuffer) { _, _ in
-                    guard !showJumpToBottom, !store.isLoadingEarlierEntries else { return }
+                    guard initialAnchor == nil, !reading.awayFromBottom, !store.isLoadingEarlierEntries else { return }
                     proxy.scrollTo("bottom-anchor", anchor: .bottom)
                 }
                 .onChange(of: scrollToBottomTrigger) { _, _ in
@@ -714,13 +740,13 @@ struct ConversationView: View {
                     }
                 }
                 .onChange(of: store.queuedPrompts.count) { oldCount, newCount in
-                    guard didInitialScroll, newCount > oldCount, !showJumpToBottom else { return }
+                    guard didInitialScroll, newCount > oldCount, !reading.awayFromBottom else { return }
                     withAnimation(.easeOut(duration: 0.22)) {
                         proxy.scrollTo("bottom-anchor", anchor: .bottom)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if showJumpToBottom && (!store.entries.isEmpty || !store.queuedPrompts.isEmpty) {
+                    if reading.awayFromBottom && (!store.entries.isEmpty || !store.queuedPrompts.isEmpty) {
                         Button {
                             Haptics.impact(.light)
                             withAnimation(.spring(duration: 0.25)) {
@@ -750,6 +776,19 @@ struct ConversationView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func scrollOnOpen(_ proxy: ScrollViewProxy) {
+        guard !didInitialScroll, !store.entries.isEmpty, store.conversationOwner == reading.owner else { return }
+        didInitialScroll = true
+        defer { initialAnchor = nil }
+        if let initialAnchor, displayItems.contains(where: { $0.id == initialAnchor }) {
+            reading.awayFromBottom = true
+            proxy.scrollTo(initialAnchor, anchor: .top)
+        } else {
+            reading.awayFromBottom = false
+            proxy.scrollTo("bottom-anchor", anchor: .bottom)
         }
     }
 

@@ -8,6 +8,7 @@ struct MoonshotShellView: View {
   let bluelanderEnrollment: EnrollmentStatus
   let bluelanderLinks: ClientImportLinks
   let bluelanderActivity: WorkspaceActivity
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @StateObject private var profiles = ProfileStore()
 
   var body: some View {
@@ -31,9 +32,42 @@ struct MoonshotShellView: View {
       )
       .moonshotTab(.bluelander)
     }
+    .overlay {
+      if !center.floating.isEmpty {
+        FloatingConversationDock(items: center.floatingRows, restoring: center.restoring) { item in
+          Task { await center.restoreFloat(item, router: router) }
+        } remove: { item in
+          center.removeFloat(item.id)
+        }
+      }
+    }
+    .allowsHitTesting(router.drawer == nil)
+    .accessibilityHidden(router.drawer != nil)
+    .overlay {
+      ZStack {
+        switch router.drawer {
+        case let .tasks(scope, query):
+          TaskFilterDrawer(router: router, scope: scope, query: query)
+        case let .sessions(id, owner):
+          if let worker = center.worker(id), let reader = center.reader, reader.owner == owner {
+            ConversationDrawer(router: router, worker: worker, reader: reader)
+          }
+        case nil:
+          EmptyView()
+        }
+      }
+      .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: router.drawer)
+    }
+    .environmentObject(router)
     .environmentObject(redlander)
     .environmentObject(center)
-    .onChange(of: redlander.hosts, initial: true) { _, _ in center.synchronize(with: redlander) }
+    .onChange(of: router.selectedTab) { _, _ in router.drawer = nil }
+    .onChange(of: redlander.hosts, initial: true) { _, _ in
+      center.synchronize(with: redlander)
+      if case let .sessions(id, owner) = router.drawer, center.worker(id)?.conversationOwner != owner {
+        router.drawer = nil
+      }
+    }
     .onChange(of: [redlander.isNetworkAvailable, redlander.isOnWiFi], initial: true) { _, _ in
       center.network(available: redlander.isNetworkAvailable, wifi: redlander.isOnWiFi)
     }

@@ -26,6 +26,7 @@ struct HostTaskID: Hashable {
 struct HostConversation: Hashable {
   let hostID: UUID
   let session: AgentSession
+  var presentation: UUID? = nil
 }
 
 enum TaskScope: String, Codable, CaseIterable, Identifiable {

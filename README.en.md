@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/en/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%289%29-e94b28" alt="App 0.2.1 (9)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2810%29-e94b28" alt="App 0.2.1 (10)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
@@ -28,6 +28,15 @@
 | Task Center | Review a plan | Resume a session |
 | :---: | :---: | :---: |
 | <img src="docs/images/center.png" width="240" alt="Tasks from selected hosts" /> | <img src="docs/images/approval.png" width="240" alt="Plan and reply draft" /> | <img src="docs/images/handoff.png" width="240" alt="Conversation on the source host" /> |
+
+<details>
+<summary>Minimize conversations and switch hosts</summary>
+
+| Floating conversation | Choose a conversation | Resume with your draft |
+| :---: | :---: | :---: |
+| <img src="docs/images/floating.png" width="240" alt="A minimized conversation above Task Center" /> | <img src="docs/images/switcher.png" width="240" alt="Two conversations on different hosts" /> | <img src="docs/images/returned.png" width="240" alt="Restored office conversation with the unsent draft" /> |
+
+</details>
 
 <details>
 <summary>Dynamic Island, Lock Screen and notification banners</summary>
@@ -46,7 +55,7 @@
 | --- | --- |
 | **Workbench · 工作台** | Paste a pairing link, pin hosts and inspect Git changes or files in the current project. |
 | **Task Center · 任务中心** | Choose hosts, filter by machine or project, review requests and check failures and recent results. |
-| **AI Sessions · AI 会话** | Find conversations by project, start a task and follow tool calls, steps and streaming output. |
+| **AI Sessions · AI 会话** | Find conversations by project, start a task and follow streaming output. Minimize conversations to switch between hosts. |
 | **Terminal · 终端** | Connect to tmux over SSH, search sessions, create new ones or switch between them. The terminal uses its own connection settings. |
 
 ## Connect your first computer
@@ -58,7 +67,7 @@ cargo run --locked --release -p redlander-agent -- serve-lan
 ```
 
 1. Keep the agent running. Copy the one-time link to the iPhone and tap **粘贴配对链接** in Workbench. Compare the fingerprint with the one on the computer before confirming.
-2. Repeat for each computer. In Task Center, tap **选择主机** to select the hosts to sync. Use **管理主机** to change the selection later.
+2. Repeat for each computer. In Task Center, tap **选择主机** to select the hosts to sync. Use **主机与通知** to change the selection later.
 3. Open **待处理** to check the destination and request. Supported plans and questions require your confirmation before Moonshot sends a reply. Desktop permission prompts still require action on the source computer.
 
 > **Dynamic Island and notifications**　Keep the status extension when installing with SideStore. Open **主机与通知** in Task Center. Live Activities show only counts and freshness. Enable notifications to receive local alerts and request occasional background refreshes. iOS controls timing. [Details](docs/en/workbench.md#sync-and-notifications)

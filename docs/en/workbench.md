@@ -23,13 +23,17 @@ Select the Moonshot scheme and a destination. Install the corresponding iOS runt
 1. **Start an agent.** On a computer with a coding assistant, run `cargo run --locked --release -p redlander-agent -- serve-lan`. The default listener uses port 7890 on all IPv4 interfaces. Use a trusted local network. For a simulator on the same Mac, append `--listen 127.0.0.1:0` to restrict the listener to loopback.
 2. **Verify the host.** Copy the link from the terminal to Workbench (工作台). Check the name and fingerprint before confirming. Keep pairing links out of logs and shared messages. If you already operate a relay, see the [Redlander examples](../../deploy/redlander) and `redlander-agent pair --help`.
 3. **Select hosts.** Open Task Center (任务中心) and tap **选择主机**. Switch on individual computers or tap **同步全部已配对主机** to include all currently paired computers. Moonshot remembers this selection locally. Turning off sync for a host disconnects it while preserving its pairing and remote tasks.
-4. **Distinguish pairing, pinning and filtering.** Pairing saves a connection profile. Pinning changes its order in Workbench. A host filter changes which tasks appear onscreen. To stop syncing a computer, use **管理主机**.
+4. **Distinguish pairing, pinning and filtering.** Pairing saves a connection profile. Pinning changes its order in Workbench. A host filter changes which tasks appear onscreen. To stop syncing a computer, use **主机与通知** in the upper right.
 
 Configure the terminal separately through [Bluelander](../../deploy/bluelander). In Terminal (终端), import a client configuration or use a pairing link from your terminal host. AI and terminal profiles retain separate credentials even if their names match.
 
 ## Pick up a task
 
 AI Sessions groups by workspace by default. Use the ellipsis menu to switch to recent updates. Your choice is saved on this phone across hosts and app restarts. Viewing archived sessions keeps that preference intact.
+
+Open the sidebar in the upper left to filter by host and assistant. The counts reflect the other selection, search and current status. Apply the selection using the task count button, or swipe left to discard changes. To clear both filters, tap 重置 and apply.
+
+Tap the conversation title to open the session drawer for that computer. Active tasks appear first, followed by sessions in your preferred grouping. Search by title, assistant or path, or start a session in the current directory.
 
 The **全部** view groups tasks by priority. Each group shows the most recently updated sessions first. Search matches host names, project paths, assistants, titles, previews and current steps.
 
@@ -42,9 +46,21 @@ The **全部** view groups tasks by priority. Each group shows the most recently
 
 AI Sessions (AI 会话) keeps the project list and task composer for an individual host. Workbench opens Git changes and files on the current connection. Conversation progress text follows actual steps, tool calls and streaming replies. Reduce Motion or Reduce Transparency turns off the text shimmer.
 
+| Task filters | Session switcher |
+| :---: | :---: |
+| <img src="../images/filters.png" alt="Filter by host and assistant" width="245" /> | <img src="../images/conversations.png" alt="Find and switch conversations on this computer" width="245" /> |
+
+### Minimize and resume conversations
+
+Tap the icon beside Back in a conversation to minimize it. A floating button stays visible across Moonshot tabs. Drag it to either edge or adjust its height. The phone remembers the position.
+
+- Tap once to restore a single conversation. With several minimized, choose by title, host and status. Switching from another open conversation automatically minimizes that conversation.
+- Long press a single floating button and choose 移出浮窗, or tap × in the list. Remote work continues. Archived sessions and sessions still being created cannot be minimized.
+- The button appears only inside Moonshot. Returning tries to restore the last visible message. Drafts, attachments and reading positions stay in memory. After a restart, saved host IDs and session fingerprints bring back shortcuts once a matching session list syncs.
+
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 9) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 10) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. **This sends a user-authored message to the assistant.** Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 

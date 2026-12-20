@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SessionListView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var center: TaskCenter
     let host: HostProfile
 
     @State private var scope: SessionListSnapshot.Scope = .recent(nil)
@@ -396,7 +397,11 @@ struct SessionListView: View {
     private func setArchived(_ archived: Bool, for session: AgentSession) {
         guard connected else { return }
         Haptics.impact(.medium)
-        Task { _ = await store.setSessionArchived(session, archived: archived) }
+        Task {
+            if await store.setSessionArchived(session, archived: archived), archived {
+                center.removeFloat(HostTaskID(hostID: host.id, session: session))
+            }
+        }
     }
 }
 

@@ -1,5 +1,19 @@
 import SwiftUI
 
+struct TaskFilter: Equatable {
+  var hostID: UUID?
+  var agent: AgentKind?
+
+  func matches(_ row: HostTask) -> Bool {
+    (hostID == nil || hostID == row.host.id) && (agent == nil || agent == row.session.agent)
+  }
+}
+
+enum DrawerRoute: Equatable {
+  case tasks(TaskScope, String)
+  case sessions(host: UUID, owner: UUID)
+}
+
 /// A single owner for each tab's stack. Switching tabs alone preserves the other stacks.
 @MainActor
 final class MoonshotRouter: ObservableObject {
@@ -9,16 +23,22 @@ final class MoonshotRouter: ObservableObject {
   @Published var showPairSheet = false
   @Published var bannerMessage: String?
   @Published var taskDestination: TaskDestination?
+  @Published var taskConversation: HostConversation?
+  @Published var taskFilter = TaskFilter()
+  @Published var drawer: DrawerRoute?
 
   func showTasks(_ destination: TaskDestination = TaskDestination()) {
+    drawer = nil
     taskDestination = destination
     selectedTab = .tasks
   }
 
-  func open(_ host: HostProfile, session: AgentSession? = nil) {
+  func open(_ host: HostProfile, session: AgentSession? = nil, restoring: Bool = false) {
     var path = NavigationPath()
     path.append(host)
-    if let session { path.append(HostConversation(hostID: host.id, session: session)) }
+    if let session {
+      path.append(HostConversation(hostID: host.id, session: session, presentation: restoring ? UUID() : nil))
+    }
     aiPath = path
     selectedTab = .redlander
   }
@@ -106,6 +126,7 @@ final class MoonshotRouter: ObservableObject {
   }
 
   func route(_ url: URL, redlander: AppStore, bluelanderLinks: ClientImportLinks) {
+    drawer = nil
     switch Self.classify(url) {
     case .redlander(let target):
       guard let invite = PairingInvite.parse(target.absoluteString) else {

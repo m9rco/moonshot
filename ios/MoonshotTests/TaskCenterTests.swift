@@ -7,10 +7,131 @@ final class TaskCenterTests: XCTestCase {
     HostProfile(name: name, user: "test", pin: "SHA256:\(name)", mode: .lan(wsBaseURL: "ws://\(name).invalid"))
   }
 
-  private func session(_ status: SessionStatus, agent: AgentKind = .codex, queued: Int = 0) -> AgentSession {
-    AgentSession(id: "same", agent: agent, title: "task", preview: "preview", cwd: "/work",
+  private func session(_ status: SessionStatus, agent: AgentKind = .codex, queued: Int = 0, id: String = "same") -> AgentSession {
+    AgentSession(id: id, agent: agent, title: "task", preview: "preview", cwd: "/work",
                  status: status, model: nil, updatedAtMs: 1, messageCount: 1,
                  controllable: true, controlHint: nil, queuedCount: queued)
+  }
+
+  func testDrawerFiltersCombineHostAndAgentAndCloseOnTaskLink() {
+    let a = host("home"), b = host("office")
+    let first = HostTask(host: a, session: session(.running), online: true)
+    let second = HostTask(host: a, session: session(.idle, agent: .agv), online: false)
+    let third = HostTask(host: b, session: session(.running), online: true)
+    let rows = [first, second, third]
+    let router = MoonshotRouter()
+    XCTAssertEqual(rows.filter(router.taskFilter.matches).count, 3)
+    router.taskFilter.hostID = a.id
+    XCTAssertEqual(rows.filter(router.taskFilter.matches).map(\.id), [first.id, second.id])
+    router.taskFilter.agent = .agv
+    XCTAssertEqual(rows.filter(router.taskFilter.matches).map(\.id), [second.id])
+    router.taskFilter.hostID = b.id
+    XCTAssertTrue(rows.filter(router.taskFilter.matches).isEmpty)
+    router.drawer = .sessions(host: a.id, owner: UUID())
+    router.showTasks(TaskDestination(hostID: b.id, scope: .active))
+    XCTAssertNil(router.drawer)
+    XCTAssertEqual(router.taskDestination?.hostID, b.id)
+    XCTAssertEqual(router.taskDestination?.scope, .active)
+  }
+
+  func testFloatingConversationsSeparateHostsAndAgents() throws {
+    let suite = "FloatingTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let a = host("home"), b = host("office")
+    let main = session(.running), other = session(.idle, agent: .agv)
+    let key = HostTaskID(hostID: a.id, session: main)
+    let position = ConversationPosition(anchor: "entry-1", entryLimit: 400, expandedTools: true)
+    var dock = FloatingConversations(defaults: defaults)
+    var archived = main
+    archived.archived = true
+    XCTAssertFalse(dock.park(archived, on: a.id))
+    XCTAssertFalse(dock.park(session(.idle, id: "pending-123"), on: a.id))
+    XCTAssertFalse(dock.park(session(.idle, id: ""), on: a.id))
+    XCTAssertTrue(dock.isEmpty)
+    dock.park(main, on: a.id)
+    dock.park(main, on: b.id)
+    dock.park(other, on: a.id)
+    dock.park(main, on: a.id, position: position)
+    dock.reconcile([session(.waitingInput)], on: a.id)
+    dock.reconcile([], on: b.id)
+    let rows = dock.rows(hosts: [a, b]) { $0 == a.id }
+    XCTAssertEqual(rows.map(\.id), [key, HostTaskID(hostID: a.id, session: other), HostTaskID(hostID: b.id, session: main)])
+    XCTAssertEqual(rows.map(\.online), [true, true, false])
+    XCTAssertEqual(rows.map(\.scope), [.attention, .results, .active])
+    XCTAssertEqual(dock.take(key), position)
+    XCTAssertNil(dock.take(key))
+    dock.reconcile([archived], on: b.id)
+    XCTAssertEqual(dock.rows(hosts: [a, b]) { _ in true }.map(\.session), [other])
+    dock.retainHosts([b.id])
+    XCTAssertTrue(dock.isEmpty)
+  }
+
+  func testFloatingConversationRelaunchRequiresMatchingHostList() throws {
+    let suite = "FloatingTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let a = host("home"), b = host("office")
+    let main = session(.running, id: "private-session-id")
+    var dock = FloatingConversations(defaults: defaults)
+    dock.park(main, on: a.id, position: ConversationPosition(anchor: "entry-1"))
+    let data = try XCTUnwrap(defaults.persistentDomain(forName: suite)?.values.first as? Data)
+    let json = String(decoding: data, as: UTF8.self)
+    for field in [main.id, main.title, main.preview, main.cwd, "entry-1"] {
+      XCTAssertFalse(json.contains(field))
+    }
+    var restored = FloatingConversations(defaults: defaults)
+    restored.reconcile([main], on: b.id)
+    restored.reconcile([session(.running, agent: .agv, id: main.id)], on: a.id)
+    XCTAssertTrue(restored.rows(hosts: [a, b]) { _ in true }.isEmpty)
+    restored.reconcile([main], on: a.id)
+    XCTAssertEqual(restored.rows(hosts: [a, b]) { _ in true }.first?.host.id, a.id)
+    XCTAssertEqual(restored.take(HostTaskID(hostID: a.id, session: main)), ConversationPosition())
+    XCTAssertTrue(FloatingConversations(defaults: defaults).isEmpty)
+  }
+
+  func testMinimizeChecksOwnerAndRestoresReadingPositionOnce() async throws {
+    let suite = "FloatingTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let catalog = AppStore(prepareDevice: false)
+    let a = host("home")
+    catalog.hosts = [a]
+    let center = TaskCenter(defaults: defaults)
+    center.synchronize(with: catalog)
+    let worker = try XCTUnwrap(center.worker(a.id))
+    let main = session(.running)
+    worker.activeHost = a
+    worker.connectionState = .connected(latencyMs: 1, route: .lan("test"))
+    await worker.updateSessionList(archived: false) { _ in [main] }
+    worker.activeSession = main
+    worker.loadedEntryLimit = 400
+    let reading = ConversationReading()
+    reading.hostID = a.id
+    reading.visibleID = "entry-1"
+    reading.expandedTools = true
+    XCTAssertNil(reading.position(limit: 400).anchor)
+    reading.awayFromBottom = true
+    center.reader = reading
+    XCTAssertFalse(center.minimize(reading))
+    worker.conversationOwner = reading.owner
+    XCTAssertTrue(center.minimize(reading))
+    XCTAssertEqual(worker.activeSession?.status, .running)
+    let row = try XCTUnwrap(center.floatingRows.first)
+    center.reader = nil
+    let router = MoonshotRouter()
+    await center.restoreFloat(row, router: router)
+    XCTAssertEqual(router.selectedTab, .redlander)
+    XCTAssertEqual(router.aiPath.count, 2)
+    XCTAssertEqual(center.focusedID, a.id)
+    XCTAssertEqual(center.resumePosition(for: main, on: worker), reading.position(limit: 400))
+    XCTAssertEqual(center.resumePosition(for: main, on: worker), ConversationPosition())
+    XCTAssertTrue(center.floatingRows.isEmpty)
+    center.reader = reading
+    XCTAssertTrue(center.minimize(reading))
+    catalog.hosts = []
+    center.synchronize(with: catalog)
+    XCTAssertTrue(center.floating.isEmpty)
   }
 
   func testIndependentConnectionsAndLateSnapshots() async throws {

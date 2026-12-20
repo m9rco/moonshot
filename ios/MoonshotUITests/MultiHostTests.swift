@@ -77,6 +77,25 @@ final class MultiHostTests: XCTestCase {
     XCTAssertTrue(item("检查部署健康").waitForExistence(timeout: 10))
     XCTAssertTrue(item("查看备份报告").waitForExistence(timeout: 10))
     capture("center")
+    let filters = app.buttons["tasks.drawer"]
+    let applyFilters = app.buttons["tasks.filters.apply"]
+    tap(filters)
+    let office = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.host.' AND label CONTAINS %@", "办公室")).firstMatch
+    tap(office)
+    tap(app.buttons["tasks.agent.codex"])
+    capture("filters")
+    tap(app.buttons["drawer.close"])
+    XCTAssertTrue(item("检查部署健康").waitForExistence(timeout: 5))
+    tap(filters)
+    tap(office)
+    tap(app.buttons["tasks.agent.codex"])
+    tap(applyFilters)
+    XCTAssertTrue(item("审阅合并请求").waitForExistence(timeout: 5))
+    XCTAssertFalse(item("检查部署健康").exists)
+    tap(filters)
+    tap(app.buttons["tasks.filters.reset"])
+    tap(applyFilters)
+    XCTAssertTrue(item("检查部署健康").waitForExistence(timeout: 5))
     tap(app.buttons["tasks.scope.进行中"])
     capture("running")
     if systemUI {
@@ -118,8 +137,67 @@ final class MultiHostTests: XCTestCase {
       } else {
         XCTAssertFalse((input.value as? String ?? "").contains("Office draft"))
       }
-      tap(app.navigationBars.buttons["BackButton"])
+      if name == "检查家庭备份" {
+        tap(app.navigationBars.buttons["BackButton"])
+      } else {
+        tap(app.buttons["conversation.minimize"])
+        XCTAssertTrue(app.buttons["float.dock"].waitForExistence(timeout: 5))
+        if name == "审阅合并请求" { capture("floating") }
+      }
     }
+    // Same provider and session ID on two hosts. The title, body and draft must agree.
+    func floating(_ action: String, _ title: String) -> XCUIElement {
+      app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@",
+                                       "float." + action + ".", title)).firstMatch
+    }
+    let dock = app.buttons["float.dock"]
+    tap(app.tabBars.buttons["工作台"])
+    tap(dock)
+    XCTAssertTrue(floating("open", "审阅合并请求").waitForExistence(timeout: 5))
+    capture("switcher")
+    tap(floating("open", "审阅合并请求"))
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 9))
+    let editor = app.descendants(matching: .any)["conversation.input"].firstMatch
+    XCTAssertTrue((editor.value as? String ?? "").contains("Office draft"))
+    capture("returned")
+    let drawer = app.buttons["conversation.drawer"]
+    let closeDrawer = app.buttons["drawer.close"]
+    let week = app.buttons["sessions.drawer.item.codex:result"]
+    tap(drawer)
+    XCTAssertTrue(week.waitForExistence(timeout: 5))
+    capture("conversations")
+    let swipeStart = week.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
+    let swipeEnd = week.coordinate(withNormalizedOffset: CGVector(dx: 0.07, dy: 0.5))
+    swipeStart.press(forDuration: 0.07, thenDragTo: swipeEnd)
+    XCTAssertTrue(closeDrawer.waitForNonExistence(timeout: 4))
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 5))
+    tap(editor)
+    tap(drawer)
+    let search = app.textFields["sessions.drawer.search"]
+    tap(search)
+    search.typeText("Codex")
+    XCTAssertTrue(week.waitForExistence(timeout: 5))
+    capture("drawersearch")
+    tap(week)
+    XCTAssertTrue(contains("周报已完成").waitForExistence(timeout: 6))
+    tap(drawer)
+    tap(app.buttons["sessions.drawer.item.codex:shared"])
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 6))
+    XCTAssertTrue((editor.value as? String ?? "").contains("Office draft"))
+    tap(dock)
+    XCTAssertTrue(contains("服务器已检查").waitForExistence(timeout: 9))
+    XCTAssertFalse((editor.value as? String ?? "").contains("Office draft"))
+    tap(app.buttons["conversation.minimize"])
+    tap(dock)
+    tap(floating("remove", "排查服务延迟"))
+    tap(app.buttons["完成"])
+    tap(dock)
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 9))
+    XCTAssertTrue((editor.value as? String ?? "").contains("Office draft"))
+    XCTAssertFalse(dock.exists)
+    tap(app.navigationBars.buttons["BackButton"])
+    tap(app.navigationBars.buttons["BackButton"])
+    tap(tasks)
     tap(app.buttons["tasks.scope.待处理"])
     tap(item("查看备份报告"))
     XCTAssertTrue(app.descendants(matching: .any)["tasks.desktopOnly"].waitForExistence(timeout: 6))
@@ -205,8 +283,25 @@ final class MultiHostTests: XCTestCase {
     tap(tasks)
     tap(app.tabBars.buttons["AI 会话"])
     XCTAssertTrue(workspace.waitForExistence(timeout: 6))
+    tap(tasks)
+    tap(item("审阅合并请求"))
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 8))
+    tap(app.buttons["conversation.minimize"])
+    XCTAssertTrue(dock.waitForExistence(timeout: 5))
+    let start = dock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.42))
+    start.press(forDuration: 0.08, thenDragTo: end)
+    XCTAssertLessThan(dock.frame.midX, app.frame.midX)
     app.terminate()
     app.launch()
+    XCTAssertTrue(dock.waitForExistence(timeout: 15))
+    XCTAssertLessThan(dock.frame.midX, app.frame.midX)
+    tap(dock)
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 8))
+    XCTAssertFalse((editor.value as? String ?? "").contains("Office draft"))
+    XCTAssertFalse(dock.exists)
+    tap(app.navigationBars.buttons["BackButton"])
+    tap(app.navigationBars.buttons["BackButton"])
     tap(app.tabBars.buttons["AI 会话"])
     tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "办公室")).firstMatch)
     XCTAssertTrue(workspace.waitForExistence(timeout: 15))
