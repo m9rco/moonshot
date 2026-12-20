@@ -1236,42 +1236,6 @@ struct DiffHighlightView: View {
     }
 }
 
-/// Animated 3-dot pulse shown while an agent run is active.
-struct TypingIndicatorView: View {
-    let tint: Color
-    let label: String
-
-    @State private var phase = 0
-
-    var body: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { idx in
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 6, height: 6)
-                        .scaleEffect(phase == idx ? 1.3 : 0.75)
-                        .opacity(phase == idx ? 1.0 : 0.45)
-                }
-            }
-            Text(label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(tint.opacity(0.10), in: Capsule())
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 320_000_000)
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    phase = (phase + 1) % 3
-                }
-            }
-        }
-    }
-}
-
 // MARK: - Inline Media Gallery & Image/Video Cards
 
 struct InlineMediaGalleryStrip: View {

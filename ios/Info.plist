@@ -35,6 +35,41 @@
 			</array>
 		</dict>
 	</array>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>moonshot.tasks</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>打开任务中心</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>checklist</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>moonshot.ai</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>打开 AI 会话</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>bubble.left.and.bubble.right</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>moonshot.terminal</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>打开终端</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>terminal</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>moonshot.hub</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>查看工作台</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.grid.2x2</string>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>

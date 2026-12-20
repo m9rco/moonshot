@@ -71,6 +71,9 @@ final class TerminalTypingKeyboard: UIView, WKNavigationDelegate {
     panelHeight = heightAnchor.constraint(equalToConstant: preferredHeight)
     panelHeight.priority = UILayoutPriority(999)
     panelHeight.isActive = true
+    registerForTraitChanges([UITraitVerticalSizeClass.self]) { (keyboard: TerminalTypingKeyboard, _: UITraitCollection) in
+      keyboard.panelHeight.constant = keyboard.preferredHeight
+    }
     backgroundColor = Screen.surface
     surface.isOpaque = false
     surface.backgroundColor = Screen.surface
@@ -93,11 +96,6 @@ final class TerminalTypingKeyboard: UIView, WKNavigationDelegate {
   required init?(coder: NSCoder) { fatalError() }
 
   private var preferredHeight: CGFloat { traitCollection.verticalSizeClass == .compact ? 150 : 216 }
-
-  override func traitCollectionDidChange(_ previous: UITraitCollection?) {
-    super.traitCollectionDidChange(previous)
-    if previous?.verticalSizeClass != traitCollection.verticalSizeClass { panelHeight?.constant = preferredHeight }
-  }
 
   private func loadKeyboardPage() {
     let page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "assets/keyboard")!

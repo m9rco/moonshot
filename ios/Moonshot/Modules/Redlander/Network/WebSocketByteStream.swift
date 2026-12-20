@@ -81,8 +81,10 @@ final class WebSocketByteStream: NSObject, URLSessionDelegate, URLSessionTaskDel
                 continuation.resume(returning: ok)
             }
 
-            let timer = DispatchWorkItem { finish(false) }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds, execute: timer)
+            let timer = Task {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                finish(false)
+            }
 
             self.task.sendPing { error in
                 timer.cancel()

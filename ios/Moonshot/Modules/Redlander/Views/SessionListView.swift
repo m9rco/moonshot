@@ -4,169 +4,55 @@ struct SessionListView: View {
     @EnvironmentObject private var store: AppStore
     let host: HostProfile
 
-    @State private var selectedFilter: AgentKind? = nil
-    @State private var showArchivedOnly = false
+    @State private var scope: SessionListSnapshot.Scope = .recent(nil)
     @State private var groupByWorkspace = false
     @State private var showAgentCockpit = false
-    @State private var searchText: String = ""
-    @State private var newSessionAgent: AgentKind? = nil
+    @State private var searchText = ""
+    @State private var newSessionAgent: AgentKind?
     @State private var showNewSessionSheet = false
-    @State private var inspectedAgent: AgentKind? = nil
+    @State private var inspectedAgent: AgentKind?
     @State private var pushedSession: AgentSession?
 
-    private var baseSessions: [AgentSession] {
-        showArchivedOnly ? store.archivedSessions : store.sessions
-    }
-
-    private var filteredSessions: [AgentSession] {
-        baseSessions.filter { session in
-            if !showArchivedOnly, let selectedFilter, session.agent != selectedFilter {
-                return false
-            }
-            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return true
-            }
-            let q = searchText.lowercased()
-            return session.title.lowercased().contains(q)
-                || session.preview.lowercased().contains(q)
-                || session.cwd.lowercased().contains(q)
-                || (session.model?.lowercased().contains(q) ?? false)
-                || (session.liveFocus?.lowercased().contains(q) ?? false)
-                || session.agent.displayName.lowercased().contains(q)
-        }
-    }
-
-    /// Pinned at the very top so waiting/running/queued agents are immediately at thumb height.
-    private var activeAttentionSessions: [AgentSession] {
-        guard !showArchivedOnly else { return [] }
-        return filteredSessions
-            .filter { $0.status == .waitingInput || $0.status == .running || $0.queuedCount > 0 }
-            .sorted { lhs, rhs in
-                let lp = lhs.status == .waitingInput ? 0 : (lhs.status == .running ? 1 : 2)
-                let rp = rhs.status == .waitingInput ? 0 : (rhs.status == .running ? 1 : 2)
-                if lp != rp { return lp < rp }
-                return lhs.updatedAtMs > rhs.updatedAtMs
-            }
-    }
-
-    private var inactiveFilteredSessions: [AgentSession] {
-        if showArchivedOnly || activeAttentionSessions.isEmpty {
-            return filteredSessions
-        }
-        let activeIds = Set(activeAttentionSessions.map { "\($0.agent.rawValue):\($0.id)" })
-        return filteredSessions.filter { !activeIds.contains("\($0.agent.rawValue):\($0.id)") }
-    }
-
-    private var workspaceGroups: [(workspace: String, label: String, sessions: [AgentSession])] {
-        var grouped: [String: [AgentSession]] = [:]
-        for s in inactiveFilteredSessions {
-            let key = s.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "~" : s.cwd
-            grouped[key, default: []].append(s)
-        }
-        return grouped.map { key, list in
-            let sorted = list.sorted { $0.updatedAtMs > $1.updatedAtMs }
-            let norm = key.replacingOccurrences(of: "\\", with: "/")
-            let parts = norm.split(separator: "/")
-            let label = parts.count >= 2 ? parts.suffix(2).joined(separator: "/") : key
-            return (workspace: key, label: label, sessions: sorted)
-        }
-        .sorted { ($0.sessions.first?.updatedAtMs ?? 0) > ($1.sessions.first?.updatedAtMs ?? 0) }
-    }
-
-    private var runningCount: Int {
-        store.sessions.filter { $0.status == .running || $0.status == .waitingInput }.count
-    }
-
-    private func count(for agent: AgentKind?) -> Int {
-        guard let agent else { return store.sessions.count }
-        return store.sessions.filter { $0.agent == agent }.count
+    private var isCurrentHost: Bool { store.activeHost?.id == host.id }
+    private var connected: Bool { isCurrentHost && store.connectionState.isConnected }
+    private var isLoading: Bool {
+        !isCurrentHost || (scope == .archived ? store.isLoadingArchived : store.isLoadingSessions)
     }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            List {
-                connectionDashboardSection
+        let snapshot = SessionListSnapshot(
+            sessions: isCurrentHost ? store.sessions : [],
+            archived: isCurrentHost ? store.archivedSessions : [],
+            scope: scope,
+            search: searchText,
+            groupByWorkspace: groupByWorkspace
+        )
+        let pollFast = snapshot.activeCount > 0
 
-                if showAgentCockpit, let overview = store.hostOverview {
-                    agentCockpitSection(overview: overview)
-                }
-
-                filterSection
-
-                if !activeAttentionSessions.isEmpty {
-                    activeAttentionSection
-                }
-
-                sessionsSection
+        List {
+            connectionSection(snapshot)
+            if showAgentCockpit, isCurrentHost, let overview = store.hostOverview {
+                agentSection(overview: overview, snapshot: snapshot)
             }
-            .listStyle(.insetGrouped)
-            .safeAreaInset(edge: .bottom) {
-                Color.clear.frame(height: 54)
-            }
-
-            if let archived = store.recentlyArchivedSession {
-                HStack(spacing: 10) {
-                    Image(systemName: "archivebox.fill")
-                        .foregroundStyle(.orange)
-                    Text("Archived \"\(archived.title)\"")
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Button("Restore") {
-                        Haptics.impact(.medium)
-                        Task { _ = await store.setSessionArchived(archived, archived: false) }
-                    }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.orange)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(Color.orange.opacity(0.35), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 68)
-                .frame(maxWidth: .infinity, alignment: .bottom)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            if store.connectionState.isConnected {
-                Button {
-                    Haptics.impact(.medium)
-                    newSessionAgent = selectedFilter
-                    showNewSessionSheet = true
-                } label: {
-                    Label("New Session", systemImage: "plus")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(
-                            (selectedFilter?.tint ?? Color.accentColor).gradient,
-                            in: Capsule()
-                        )
-                        .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
-                }
-                .padding(.trailing, 18)
-                .padding(.bottom, 14)
-            }
+            sessionSections(snapshot)
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(14)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if connected { bottomActions }
         }
         .navigationTitle(host.name)
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $searchText, prompt: "Search sessions, models, or paths")
+        .searchable(text: $searchText, prompt: "搜索会话、模型或路径")
         .refreshable {
             Haptics.impact(.light)
-            if showArchivedOnly {
+            if !connected {
+                await store.connect(to: host, preserveSessionState: isCurrentHost, force: true)
+            } else if scope == .archived {
                 await store.loadArchivedSessions()
             } else {
                 await store.refreshSessions()
             }
-        }
-        .navigationDestination(for: AgentSession.self) { session in
-            ConversationView(initialSession: session)
         }
         .navigationDestination(item: $pushedSession) { session in
             ConversationView(initialSession: session, skipInitialFetch: true)
@@ -175,34 +61,23 @@ struct SessionListView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     Haptics.selection()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showAgentCockpit.toggle()
-                    }
+                    showAgentCockpit.toggle()
                 } label: {
-                    Image(systemName: showAgentCockpit ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent")
-                        .foregroundStyle(showAgentCockpit ? Color.accentColor : Color.primary)
+                    Label(
+                        showAgentCockpit ? "隐藏模型与额度" : "查看模型与额度",
+                        systemImage: showAgentCockpit ? "gauge.with.dots.needle.67percent" : "gauge.with.dots.needle.33percent"
+                    )
                 }
-                .accessibilityLabel("Toggle Agents & Quota")
+                .disabled(!isCurrentHost || store.hostOverview == nil)
 
                 Button {
                     Haptics.selection()
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        groupByWorkspace.toggle()
-                    }
+                    groupByWorkspace.toggle()
                 } label: {
-                    Image(systemName: groupByWorkspace ? "folder.fill" : "list.bullet")
-                        .foregroundStyle(groupByWorkspace ? Color.accentColor : Color.primary)
+                    Label(groupByWorkspace ? "按最近更新排序" : "按工作区分组",
+                          systemImage: groupByWorkspace ? "list.bullet" : "folder")
                 }
-                .accessibilityLabel(groupByWorkspace ? "Sort by Recent" : "Group by Workspace")
-
-                Button {
-                    Haptics.impact(.light)
-                    newSessionAgent = selectedFilter
-                    showNewSessionSheet = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .disabled(!store.connectionState.isConnected)
+                .disabled(scope == .archived)
             }
         }
         .sheet(isPresented: $showNewSessionSheet) {
@@ -214,817 +89,505 @@ struct SessionListView: View {
             AgentInspectorSheet(
                 agent: kind,
                 session: nil,
-                onStartNewSession: { agentKind, _ in
-                    newSessionAgent = agentKind
-                    showNewSessionSheet = true
-                }
+                onStartNewSession: { agentKind, _ in startSession(for: agentKind) }
             )
         }
         .task {
-            if store.activeHost?.id != host.id || !store.connectionState.isConnected {
+            if !connected {
                 await store.connect(to: host)
-            } else {
-                await store.reconnectIfNeeded()
+            } else if !store.isMonitored {
                 await store.refreshSessionsSilently()
             }
         }
-        .task(id: "\(runningCount > 0)-\(store.connectionState.isConnected)") {
-            guard store.connectionState.isConnected else { return }
-            while !Task.isCancelled && store.connectionState.isConnected {
-                let intervalNs: UInt64 = runningCount > 0 ? 3_500_000_000 : 10_000_000_000
-                try? await Task.sleep(nanoseconds: intervalNs)
-                if Task.isCancelled { break }
-                if !showArchivedOnly {
-                    await store.refreshSessionsSilently()
-                }
+        .task(id: scope == .archived && connected) {
+            if scope == .archived, connected { await store.loadArchivedSessions() }
+        }
+        .task(id: "\(pollFast)-\(connected && scope != .archived)") {
+            while !Task.isCancelled && connected && scope != .archived {
+                try? await Task.sleep(nanoseconds: pollFast ? 3_500_000_000 : 10_000_000_000)
+                guard !Task.isCancelled, connected else { return }
+                if !store.isMonitored { await store.refreshSessionsSilently() }
             }
         }
+        .alert("连接提示", isPresented: Binding(
+            get: { store.alertMessage != nil }, set: { if !$0 { store.alertMessage = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: { Text(store.alertMessage ?? "") }
     }
 
-    // MARK: - Connection Header
+    private func startSession(for agent: AgentKind?) {
+        guard connected else { return }
+        Haptics.impact(.medium)
+        newSessionAgent = agent
+        showNewSessionSheet = true
+    }
 
-    @ViewBuilder
-    private var connectionDashboardSection: some View {
+    private var bottomActions: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if let archived = store.recentlyArchivedSession {
+                HStack {
+                    Text("已归档「\(archived.title)」")
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("撤销") { setArchived(false, for: archived) }
+                        .font(.headline)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minHeight: 44)
+                }
+                .padding(.horizontal)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+            Button {
+                startSession(for: scope.agent)
+            } label: {
+                Label("新建会话", systemImage: "square.and.pencil")
+                    .font(.headline)
+                    .frame(minHeight: 32)
+            }
+            .accessibilityIdentifier("ai.sessions.new")
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+    }
+
+    // MARK: - Connection and filtering
+
+    private func connectionSection(_ snapshot: SessionListSnapshot) -> some View {
         Section {
-            HStack(spacing: 12) {
-                statusBadgeIcon
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(statusTitle)
-                            .font(.subheadline.weight(.semibold))
-                        if case let .connected(_, route) = store.connectionState {
-                            HStack(spacing: 4) {
-                                Image(systemName: route.isLAN ? "bolt.fill" : "cloud.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text(route.label)
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                (route.isLAN ? Color.green : Color.blue).opacity(0.14),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(route.isLAN ? .green : .blue)
+            if isCurrentHost {
+                AdaptiveSessionLine {
+                    HStack(spacing: 10) {
+                        if case .connecting = store.connectionState {
+                            ProgressView()
+                        } else {
+                            Image(systemName: connected ? "lock.shield.fill" : "wifi.exclamationmark")
+                                .foregroundStyle(connected ? Color.green : .secondary)
                         }
-                    }
-
-                    HStack(spacing: 6) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
-                        Text(activeSubtitle)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        if runningCount > 0 {
-                            Text("· \(runningCount) active")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(statusTitle)
+                                .font(.subheadline.weight(.semibold))
+                            Text(activeSubtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.middle)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    routeButton
                 }
-
-                Spacer()
-
-                if case .failed = store.connectionState {
-                    Button("Reconnect") {
-                        Haptics.impact(.medium)
-                        Task { await store.connect(to: host, preferLAN: store.isOnWiFi, preserveSessionState: true, force: true) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                } else if case .connecting = store.connectionState, case .center = host.mode {
-                    Button {
-                        Haptics.impact(.medium)
-                        Task { await store.connect(to: host, preferLAN: false, preserveSessionState: true, force: true) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "cloud.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Center")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                } else if case let .connected(_, route) = store.connectionState,
-                          !route.isLAN,
-                          store.isOnWiFi,
-                          !(store.hostOverview?.lanEndpoints ?? []).isEmpty
-                {
-                    Button {
-                        Haptics.impact(.medium)
-                        Task { await store.connect(to: host, preferLAN: true, preserveSessionState: true, force: true) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("LAN")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.small)
-                } else if case let .connected(_, route) = store.connectionState,
-                          route.isLAN,
-                          case .center = host.mode
-                {
-                    Button {
-                        Haptics.impact(.medium)
-                        Task { await store.connect(to: host, preferLAN: false, preserveSessionState: true, force: true) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "cloud.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Center")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                if case let .failed(reason) = store.connectionState {
+                    Text(reason)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
             }
-            if case let .failed(reason) = store.connectionState {
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+            if isCurrentHost && (!store.sessions.isEmpty || connected || scope == .archived) {
+                AdaptiveSessionLine {
+                    Menu {
+                        Picker("选择智能体", selection: $scope) {
+                            Text("全部会话 (\(store.sessions.count))")
+                                .tag(SessionListSnapshot.Scope.recent(nil))
+                            ForEach(AgentKind.allCases) { kind in
+                                Label("\(kind.displayName) (\(snapshot.counts[kind, default: 0]))",
+                                      systemImage: kind.iconName)
+                                    .tag(SessionListSnapshot.Scope.recent(kind))
+                            }
+                            Label("已归档", systemImage: "archivebox")
+                                .tag(SessionListSnapshot.Scope.archived)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease.circle")
+                            Text(filterTitle)
+                            Image(systemName: "chevron.down").font(.caption)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("筛选智能体")
+                    .accessibilityValue(filterTitle)
+                    .buttonStyle(.borderless)
+                    Button {
+                        Haptics.selection()
+                        scope = scope == .archived ? .recent(nil) : .archived
+                    } label: {
+                        Label(scope == .archived ? "返回会话" : "已归档",
+                              systemImage: scope == .archived ? "arrow.uturn.backward" : "archivebox")
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                .font(.subheadline.weight(.medium))
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             }
         }
     }
 
+    private var filterTitle: String {
+        if scope == .archived { return "已归档" }
+        return scope.agent?.displayName ?? "全部会话"
+    }
+
     @ViewBuilder
-    private var statusBadgeIcon: some View {
+    private var routeButton: some View {
         switch store.connectionState {
-        case .connected:
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.green)
-                .frame(width: 34, height: 34)
-                .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        case .failed, .disconnected:
+            routeButton("重新连接", preferLAN: store.isOnWiFi)
         case .connecting:
-            ProgressView()
-                .frame(width: 34, height: 34)
-                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-        case .failed:
-            Image(systemName: "wifi.exclamationmark")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.red)
-                .frame(width: 34, height: 34)
-                .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
-        case .disconnected:
-            Image(systemName: "bolt.slash")
-                .font(.subheadline)
-                .foregroundStyle(.gray)
-                .frame(width: 34, height: 34)
-                .background(Color.gray.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            if case .center = host.mode { routeButton("改用中继", preferLAN: false) }
+        case let .connected(_, route):
+            if route.isLAN {
+                if case .center = host.mode { routeButton("切换中继", preferLAN: false) }
+            } else if store.isOnWiFi && !(store.hostOverview?.lanEndpoints ?? []).isEmpty {
+                routeButton("切换局域网", preferLAN: true)
+            }
         }
+    }
+
+    private func routeButton(_ title: String, preferLAN: Bool) -> some View {
+        Button(title) {
+            Haptics.impact(.medium)
+            Task { await store.connect(to: host, preferLAN: preferLAN, preserveSessionState: true, force: true) }
+        }
+        .font(.subheadline)
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 
     private var activeSubtitle: String {
         if case .connecting = store.connectionState, let detail = store.connectionStatusDetail {
             return detail
         }
-        if case let .connected(_, route) = store.connectionState {
-            return route.detail
-        }
-        return host.mode.subtitle
+        return store.connectionState.activeRoute?.detail ?? host.mode.subtitle
     }
 
     private var statusTitle: String {
         switch store.connectionState {
-        case let .connected(ms, _): return "E2E Connected · \(ms)ms"
-        case .connecting: return "Handshaking E2E…"
-        case .failed: return "Disconnected"
-        case .disconnected: return "Offline"
+        case let .connected(ms, route): return "\(route.isLAN ? "局域网" : "中继")已加密连接  \(ms) ms"
+        case .connecting: return "正在建立加密连接…"
+        case .failed: return "连接失败"
+        case .disconnected: return "连接已断开"
         }
     }
 
-    // MARK: - Agent Cockpit Cards (Status + Models + Quota/Credits)
+    private func agentSection(overview: HostOverview, snapshot: SessionListSnapshot) -> some View {
+        Section("模型与额度") {
+            ForEach(overview.agents) { info in
+                AgentSummaryRow(
+                    info: info,
+                    sessionCount: snapshot.counts[info.agent, default: 0],
+                    canStart: connected && info.controllable,
+                    onInspect: {
+                        Haptics.impact(.light)
+                        inspectedAgent = info.agent
+                    },
+                    onNewSession: { startSession(for: info.agent) }
+                )
+            }
+        }
+    }
+
+    // MARK: - Session sections and actions
 
     @ViewBuilder
-    private func agentCockpitSection(overview: HostOverview) -> some View {
-        Section {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(overview.agents) { info in
-                        AgentCockpitCard(
-                            info: info,
-                            sessionCount: count(for: info.agent),
-                            isFiltered: selectedFilter == info.agent,
-                            onInspect: {
-                                Haptics.impact(.light)
-                                inspectedAgent = info.agent
-                            },
-                            onNewSession: {
-                                Haptics.impact(.medium)
-                                newSessionAgent = info.agent
-                                showNewSessionSheet = true
-                            }
-                        )
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-            .listRowBackground(Color.clear)
-        } header: {
-            HStack {
-                Text("Agents & Quota")
-                Spacer()
-                Text("Tap card for models & credits")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .textCase(nil)
-            }
-        }
-    }
-
-    // MARK: - Filter Pills
-
-    private var filterSection: some View {
-        Section {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    FilterChip(
-                        title: "All (\(count(for: nil)))",
-                        icon: "square.grid.2x2.fill",
-                        isSelected: !showArchivedOnly && selectedFilter == nil,
-                        tint: .accentColor
-                    ) {
-                        Haptics.selection()
-                        showArchivedOnly = false
-                        selectedFilter = nil
-                    }
-                    ForEach(AgentKind.allCases) { kind in
-                        FilterChip(
-                            title: "\(kind.shortBadge) (\(count(for: kind)))",
-                            icon: kind.iconName,
-                            isSelected: !showArchivedOnly && selectedFilter == kind,
-                            tint: kind.tint
-                        ) {
-                            Haptics.selection()
-                            showArchivedOnly = false
-                            selectedFilter = kind
-                        }
-                    }
-                    FilterChip(
-                        title: store.archivedSessions.isEmpty ? "Archived" : "Archived (\(store.archivedSessions.count))",
-                        icon: "archivebox.fill",
-                        isSelected: showArchivedOnly,
-                        tint: .orange
-                    ) {
-                        Haptics.selection()
-                        showArchivedOnly = true
-                        Task { await store.loadArchivedSessions() }
-                    }
-                }
-            }
-            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
-            .listRowBackground(Color.clear)
-        }
-    }
-
-    // MARK: - Pinned Active & Needs-Input Section
-
-    private var activeAttentionSection: some View {
-        Section {
-            ForEach(activeAttentionSessions) { session in
-                sessionRowLink(for: session)
-            }
-        } header: {
-            HStack(spacing: 6) {
-                Image(systemName: "bolt.circle.fill")
-                    .foregroundStyle(.orange)
-                Text("Active & Needs Input (\(activeAttentionSessions.count))")
-                    .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func sessionRowLink(for session: AgentSession) -> some View {
-        NavigationLink(value: session) {
-            SessionRowView(
-                session: session,
-                onRestore: session.archived ? {
-                    Haptics.impact(.medium)
-                    Task { _ = await store.setSessionArchived(session, archived: false) }
-                } : nil
-            )
-        }
-        .contextMenu {
-            if session.status == .running && session.agent != .agv {
-                Button(role: .destructive) {
-                    Haptics.notify(.warning)
-                    Task { await store.cancelRun(for: session) }
-                } label: {
-                    Label("Stop Run", systemImage: "stop.circle.fill")
-                }
-            }
-            if session.archived {
-                Button {
-                    Haptics.impact(.medium)
-                    Task { _ = await store.setSessionArchived(session, archived: false) }
-                } label: {
-                    Label("Restore Session", systemImage: "arrow.uturn.backward.circle.fill")
-                }
-            } else {
-                Button {
-                    Haptics.impact(.medium)
-                    Task { _ = await store.setSessionArchived(session, archived: true) }
-                } label: {
-                    Label("Archive Session", systemImage: "archivebox.fill")
-                }
-            }
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: session.archived) {
-            if session.archived {
-                Button {
-                    Haptics.impact(.medium)
-                    Task { _ = await store.setSessionArchived(session, archived: false) }
-                } label: {
-                    Label("Restore", systemImage: "arrow.uturn.backward.circle.fill")
-                }
-                .tint(.green)
-            } else {
-                Button {
-                    Haptics.impact(.medium)
-                    Task { _ = await store.setSessionArchived(session, archived: true) }
-                } label: {
-                    Label("Archive", systemImage: "archivebox.fill")
-                }
-                .tint(.orange)
-            }
-        }
-    }
-
-    // MARK: - Sessions List
-
-    @ViewBuilder
-    private var sessionsSection: some View {
-        if groupByWorkspace && !showArchivedOnly && !inactiveFilteredSessions.isEmpty {
-            ForEach(workspaceGroups, id: \.workspace) { group in
-                Section {
-                    ForEach(group.sessions) { session in
-                        sessionRowLink(for: session)
-                    }
-                } header: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.blue)
-                        Text(group.label)
-                            .font(.caption.monospaced().weight(.semibold))
-                            .textCase(nil)
-                        Spacer()
-                        Text("\(group.sessions.count)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+    private func sessionSections(_ snapshot: SessionListSnapshot) -> some View {
+        if snapshot.isEmpty {
+            emptyState(snapshot)
         } else {
-            Section {
-                if (showArchivedOnly ? store.isLoadingArchived : store.isLoadingSessions) && filteredSessions.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView(showArchivedOnly ? "Loading archived sessions…" : "Syncing agent sessions…")
-                        Spacer()
-                    }
-                    .padding(.vertical, 24)
-                } else if filteredSessions.isEmpty {
-                    ContentUnavailableView(
-                        showArchivedOnly ? "No Archived Sessions" : "No Active Sessions",
-                        systemImage: showArchivedOnly ? "archivebox" : "tray",
-                        description: Text(
-                            showArchivedOnly
-                                ? "Archived Codex, Antigravity, and CodeBuddy sessions appear here and can be restored with one tap."
-                                : "Showing sessions from the last 30 days. Tap New Session to launch a Codex, Antigravity, or CodeBuddy task."
-                        )
-                    )
-                    .listRowBackground(Color.clear)
-                } else {
-                    ForEach(inactiveFilteredSessions) { session in
-                        sessionRowLink(for: session)
-                    }
-                }
-            } header: {
-                HStack {
-                    Text(
-                        showArchivedOnly
-                            ? "Archived Sessions (\(filteredSessions.count))"
-                            : (activeAttentionSessions.isEmpty ? "Sessions (\(filteredSessions.count))" : "Recent (\(inactiveFilteredSessions.count))")
-                    )
-                    Spacer()
-                    if showArchivedOnly ? store.isLoadingArchived : store.isLoadingSessions {
-                        ProgressView().scaleEffect(0.75)
-                    }
-                }
-            } footer: {
-                if showArchivedOnly {
-                    Text("Swipe left or tap Restore on any archived session to return it to your active list.")
-                } else {
-                    HStack {
-                        Text(store.includeOlderSessions ? "Showing all history" : "Active within last 30 days")
-                        Spacer()
-                        Button(store.includeOlderSessions ? "Recent 30d only" : "Show older") {
-                            Haptics.selection()
-                            store.includeOlderSessions.toggle()
-                            Task { await store.refreshSessions() }
-                        }
-                        .font(.caption2.weight(.semibold))
+            if !snapshot.attention.isEmpty {
+                Section {
+                    sessionRows(snapshot.attention)
+                } header: {
+                    if snapshot.waitingCount > 0 {
+                        Label("进行中与排队中 (\(snapshot.attention.count))，\(snapshot.waitingCount) 个待回复",
+                              systemImage: "hand.raised.fill")
+                    } else {
+                        Label("进行中与排队中 (\(snapshot.attention.count))", systemImage: "bolt.fill")
                     }
                 }
             }
+            if !snapshot.groups.isEmpty {
+                ForEach(snapshot.groups) { group in
+                    Section {
+                        sessionRows(group.sessions)
+                    } header: {
+                        Label("\(group.label) (\(group.sessions.count))", systemImage: "folder")
+                            .textCase(nil)
+                            .accessibilityLabel(group.id.isEmpty ? group.label : group.id)
+                    }
+                }
+            } else if !snapshot.remaining.isEmpty {
+                Section {
+                    sessionRows(snapshot.remaining)
+                } header: {
+                    Text(scope == .archived
+                         ? "已归档 (\(snapshot.remaining.count))"
+                         : "最近会话 (\(snapshot.remaining.count))")
+                } footer: {
+                    if scope == .archived { Text("左滑或轻点“恢复”，将会话移回最近列表。") }
+                }
+            }
         }
+        if connected && scope != .archived {
+            Button {
+                Haptics.selection()
+                store.includeOlderSessions.toggle()
+                Task { await store.refreshSessions() }
+            } label: {
+                Label(store.includeOlderSessions ? "仅看最近 30 天" : "查看更早的会话", systemImage: "clock.arrow.circlepath")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .disabled(isLoading)
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    @ViewBuilder
+    private func emptyState(_ snapshot: SessionListSnapshot) -> some View {
+        Group {
+            if isLoading || store.connectionState == .connecting {
+                ProgressView(scope == .archived ? "正在加载归档…" : "正在同步会话…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+            } else if !connected {
+                ContentUnavailableView("主机未连接", systemImage: "wifi.slash",
+                                       description: Text("重新连接后可同步会话。"))
+            } else if snapshot.hasSearch {
+                ContentUnavailableView("没有匹配的会话", systemImage: "magnifyingglass",
+                                       description: Text("试试其他关键词，或清除当前筛选。"))
+            } else if scope == .archived {
+                ContentUnavailableView("暂无归档", systemImage: "archivebox",
+                                       description: Text("在会话上左滑即可归档。"))
+            } else {
+                ContentUnavailableView("暂无会话", systemImage: "bubble.left.and.bubble.right",
+                                       description: Text(store.includeOlderSessions
+                                                         ? "新建会话，开始一项任务。"
+                                                         : "最近 30 天没有活动，可以新建会话或查看更早的记录。"))
+            }
+        }
+        .listRowBackground(Color.clear)
+    }
+
+    private func sessionRows(_ sessions: [AgentSession]) -> some View {
+        ForEach(sessions, id: \.sessionListID) { session in
+            NavigationLink(value: HostConversation(hostID: host.id, session: session)) {
+                SessionRowView(
+                    session: session,
+                    onRestore: session.archived && connected ? { setArchived(false, for: session) } : nil
+                )
+            }
+            .contextMenu {
+                if session.status == .running && session.agent != .agv {
+                    Button(role: .destructive) {
+                        Haptics.notify(.warning)
+                        Task { await store.cancelRun(for: session) }
+                    } label: {
+                        Label("停止运行", systemImage: "stop.circle")
+                    }
+                    .disabled(!connected)
+                }
+                archiveButton(for: session)
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: session.archived) {
+                archiveButton(for: session)
+                    .tint(session.archived ? .green : .orange)
+            }
+        }
+    }
+
+    private func archiveButton(for session: AgentSession) -> some View {
+        Button {
+            setArchived(!session.archived, for: session)
+        } label: {
+            Label(session.archived ? "恢复" : "归档",
+                  systemImage: session.archived ? "arrow.uturn.backward.circle" : "archivebox")
+        }
+        .disabled(!connected)
+    }
+
+    private func setArchived(_ archived: Bool, for session: AgentSession) {
+        guard connected else { return }
+        Haptics.impact(.medium)
+        Task { _ = await store.setSessionArchived(session, archived: archived) }
     }
 }
 
-// MARK: - Agent Cockpit Card
+private struct AdaptiveSessionLine<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: () -> Content
 
-private struct AgentCockpitCard: View {
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 8))
+        layout { content() }
+    }
+}
+
+private struct AgentSummaryRow: View {
     let info: AgentRuntimeInfo
     let sessionCount: Int
-    let isFiltered: Bool
+    let canStart: Bool
     let onInspect: () -> Void
     let onNewSession: () -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: info.agent.iconName)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(info.agent.tint)
-                    .frame(width: 32, height: 32)
-                    .background(info.agent.tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 9))
-                    .fixedSize()
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(info.displayName)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(info.controllable ? .green : (info.installed ? .orange : .gray))
-                            .frame(width: 6, height: 6)
-                        Text(info.controllable ? "Ready · \(sessionCount)" : (info.installed ? "Read-only" : "Offline"))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                if info.controllable {
-                    Button(action: onNewSession) {
-                        Image(systemName: "plus")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(info.agent.tint)
-                            .frame(width: 24, height: 24)
-                            .background(info.agent.tint.opacity(0.14), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("New \(info.displayName) Session")
-                }
-            }
-
-            // Default model pill
-            HStack(spacing: 5) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Text(info.defaultModel ?? (info.controllable ? "Default model" : "History only"))
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                if !info.availableModels.isEmpty {
-                    Spacer(minLength: 2)
-                    Text("\(info.availableModels.count)m")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            // Quota / Credits strip (always rendered with consistent height so Windows Read-only cards never shrink!)
-            if let quota = info.quota {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
-                        Image(systemName: quota.creditsRemaining != nil ? "creditcard.fill" : "gauge.medium")
-                            .font(.system(size: 10))
-                            .foregroundStyle(quotaAccent(quota))
-                        Text(quota.compactBadgeText ?? "Active")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(quotaAccent(quota))
-                            .lineLimit(1)
-                    }
-                    if let usedPct = quota.primaryUsedPercent {
-                        let frac = min(1.0, max(0.0, usedPct / 100.0))
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Capsule().fill(Color.secondary.opacity(0.16))
-                                Capsule()
-                                    .fill(quotaAccent(quota))
-                                    .frame(width: max(4, geo.size.width * frac))
-                            }
-                        }
-                        .frame(height: 4)
-                    }
-                }
-            } else {
-                HStack(spacing: 4) {
-                    Image(systemName: info.installed ? "eye.fill" : "minus.circle")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text(info.installed ? "Read-only · CLI offline" : "Not installed")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .padding(11)
-        .frame(width: 196, height: 112, alignment: .topLeading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 15))
-        .overlay(
-            RoundedRectangle(cornerRadius: 15)
-                .stroke(
-                    isFiltered ? info.agent.tint : info.agent.tint.opacity(0.22),
-                    lineWidth: isFiltered ? 1.5 : 1
-                )
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 15))
-        .onTapGesture(perform: onInspect)
-    }
-
-    private func quotaAccent(_ quota: AgentQuotaInfo) -> Color {
-        if let used = quota.primaryUsedPercent {
-            if used >= 90 { return .red }
-            if used >= 70 { return .orange }
-            return .green
-        }
-        if quota.creditsRemaining != nil { return .green }
-        if quota.creditsUsed != nil { return .orange }
-        return .secondary
-    }
-}
-
-// MARK: - Filter Chip
-
-private struct FilterChip: View {
-    let title: String
-    let icon: String
-    let isSelected: Bool
-    let tint: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .background(isSelected ? tint : Color(.secondarySystemGroupedBackground), in: Capsule())
-            .foregroundStyle(isSelected ? .white : .primary)
-            .overlay(
-                Capsule()
-                    .stroke(isSelected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Session Card Row
-
-private struct SessionRowView: View {
-    let session: AgentSession
-    var onRestore: (() -> Void)? = nil
-
-    private var accentBarColor: Color {
-        if session.archived { return .orange.opacity(0.65) }
-        switch session.status {
-        case .running: return .orange
-        case .error: return .red
-        default: return session.agent.tint.opacity(0.55)
-        }
+    private var status: String {
+        if info.controllable { return "可用，\(sessionCount) 个会话" }
+        return info.installed ? "只读" : "未安装"
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(accentBarColor)
-                .frame(width: 3.5)
-                .frame(maxHeight: .infinity)
-                .padding(.vertical, 2)
-
-            VStack(alignment: .leading, spacing: 6) {
-                // Header metadata strip (explicit compact HStacks avoid SwiftUI List's wide Label icon column)
-                HStack(spacing: 6) {
-                    let isWorkBuddy = (session.agent == .codebuddy && session.source == "workbuddy")
-                    let badgeTitle = isWorkBuddy ? "WorkBuddy" : session.agent.shortBadge
-                    let badgeTint: Color = isWorkBuddy ? .purple : session.agent.tint
-
-                    HStack(spacing: 4) {
-                        Image(systemName: session.agent.iconName)
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(badgeTitle)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2.5)
-                    .background(badgeTint.opacity(0.15), in: Capsule())
-                    .foregroundStyle(badgeTint)
-
-                    if session.status == .waitingInput {
-                        HStack(spacing: 3) {
-                            Image(systemName: "hand.raised.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Needs Input")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.orange)
-                    } else if session.status == .running {
-                        HStack(spacing: 4) {
-                            ProgressView()
-                                .scaleEffect(0.55)
-                                .frame(width: 11, height: 11)
-                            Text("Running")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.orange)
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Color.orange.opacity(0.12), in: Capsule())
-                    } else if session.status == .error {
-                        HStack(spacing: 3) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("Error")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(.red)
-                    }
-
-                    if session.archived {
-                        HStack(spacing: 3) {
-                            Image(systemName: "archivebox.fill")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text("Archived")
-                                .font(.system(size: 10, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Color.orange.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.orange)
-                    }
-
-                    if session.queuedCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "clock.badge.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text("\(session.queuedCount)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(Color.blue.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.blue)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if session.status == .running || session.status == .waitingInput {
-                        Text(session.updatedDate, style: .relative)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    } else {
-                        Text(Self.staticTimestamp(for: session.updatedDate))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-
-                // Title & Live Focus / Preview
-                Text(session.title.isEmpty ? session.id : session.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(2)
-
-                if let focus = session.liveFocus, !focus.isEmpty,
-                   session.status == .running || session.status == .waitingInput
-                {
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform.path.ecg")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.orange)
-                        Text(focus)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.orange)
-                            .lineLimit(1)
-                    }
-                } else if !session.preview.isEmpty && session.preview != session.title {
-                    Text(session.preview)
-                        .font(.caption)
+        AdaptiveSessionLine {
+            Button(action: onInspect) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(info.displayName, systemImage: info.agent.iconName)
+                        .font(.headline)
+                        .foregroundStyle(info.agent.tint)
+                    Text(status)
+                        .font(.subheadline)
+                    Text(info.defaultModel ?? (info.controllable ? "默认模型" : "仅可查看历史"))
+                        .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                // Footer: Workspace + Model + Live Context Usage Bar
-                HStack(spacing: 8) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "folder.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text(session.shortCwd)
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    if !info.availableModels.isEmpty {
+                        Text("\(info.availableModels.count) 个可选模型").font(.caption)
                     }
-
-                    if let model = session.model, !model.isEmpty {
-                        Text(model)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill), in: Capsule())
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    if let onRestore, session.archived {
-                        Button(action: onRestore) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.uturn.backward")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Restore")
-                                    .font(.caption2.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.green.opacity(0.16), in: Capsule())
-                            .foregroundStyle(.green)
+                    if let quota = info.quota {
+                        if let summary = quota.compactBadgeText {
+                            Text(summary).font(.caption.monospacedDigit())
                         }
-                        .buttonStyle(.borderless)
-                    } else if let ctx = session.contextUsage, ctx.usedTokens > 0 {
-                        ContextMiniMeter(context: ctx)
+                        if let used = quota.primaryUsedPercent {
+                            ProgressView(value: min(100, max(0, used)), total: 100)
+                                .tint(used >= 90 ? .red : (used >= 70 ? .orange : .green))
+                                .accessibilityLabel("已用额度")
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("查看模型与额度详情")
+
+            if canStart {
+                Button(action: onNewSession) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.title2)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("新建 \(info.displayName) 会话")
             }
         }
         .padding(.vertical, 4)
     }
+}
 
-    /// Formats a non-ticking static timestamp for finished/idle sessions so timers stop immediately when a session ends.
+private struct SessionRowView: View {
+    let session: AgentSession
+    let onRestore: (() -> Void)?
+
+    private var isWorkBuddy: Bool { session.agent == .codebuddy && session.source == "workbuddy" }
+    private var isActive: Bool { session.status == .running || session.status == .waitingInput }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AdaptiveSessionLine {
+                HStack(spacing: 5) {
+                    Image(systemName: session.agent.iconName)
+                        .foregroundStyle(isWorkBuddy ? Color.purple : session.agent.tint)
+                    Text(isWorkBuddy ? "WorkBuddy" : session.agent.shortBadge)
+                }
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if isActive {
+                    Text(session.updatedDate, style: .relative)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                } else {
+                    Text(Self.staticTimestamp(for: session.updatedDate))
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+
+            Text(session.title.isEmpty ? session.id : session.title)
+                .font(.headline)
+                .lineLimit(2)
+
+            if isActive || session.status == .error || session.queuedCount > 0 {
+                AdaptiveSessionLine {
+                    if session.status == .waitingInput {
+                        Label("等待回复", systemImage: "hand.raised.fill")
+                    } else if session.status == .running {
+                        RunLabel(title: RunStage(session: session, connected: true).title).lineLimit(2)
+                    } else if session.status == .error {
+                        Label("运行出错", systemImage: "exclamationmark.circle.fill")
+                            .foregroundStyle(.red)
+                    }
+                    if session.queuedCount > 0 {
+                        Label("\(session.queuedCount) 条排队", systemImage: "clock")
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+            }
+
+            if isActive, session.status != .running, let focus = session.liveFocus, !focus.isEmpty {
+                Text(focus)
+                    .font(.subheadline)
+                    .lineLimit(2)
+            } else if !session.preview.isEmpty && session.preview != session.title {
+                Text(session.preview)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            AdaptiveSessionLine {
+                HStack(spacing: 4) {
+                    Image(systemName: "folder")
+                    Text(session.shortCwd)
+                        .truncationMode(.middle)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let model = session.model, !model.isEmpty {
+                    Text(model).lineLimit(1)
+                }
+                if let onRestore {
+                    Button("恢复", action: onRestore)
+                        .buttonStyle(.borderless)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(minHeight: 44)
+                } else if let context = session.contextUsage, context.usedTokens > 0 {
+                    ContextMiniMeter(context: context)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("上下文用量")
+                        .accessibilityValue(context.compactSummary)
+                }
+            }
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    /// Finished sessions don't need an updating relative timestamp.
     private static func staticTimestamp(for date: Date) -> String {
-        let cal = Calendar.current
-        if cal.isDateInToday(date) {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
             return date.formatted(date: .omitted, time: .shortened)
         }
-        if cal.isDateInYesterday(date) {
-            return "Yest \(date.formatted(date: .omitted, time: .shortened))"
+        if calendar.isDateInYesterday(date) {
+            return "昨天 \(date.formatted(date: .omitted, time: .shortened))"
         }
         return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits))
     }
@@ -1046,8 +609,8 @@ private struct ContextMiniMeter: View {
                 }
             }
             Text(context.percentInt.map { "\($0)%" } ?? TokenFormatter.compact(context.usedTokens))
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundStyle(context.meterColor)
+                .font(.caption.monospacedDigit())
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }

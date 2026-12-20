@@ -1,0 +1,391 @@
+import SwiftUI
+
+struct TaskCenterView: View {
+  @EnvironmentObject private var center: TaskCenter
+  @ObservedObject var router: MoonshotRouter
+  @State private var scope: TaskScope = .all
+  @State private var hostFilter: UUID?
+  @State private var query = ""
+  @State private var settings = false
+  @State private var activity = false
+  @State private var review: HostTask?
+  @State private var handoff: HostConversation?
+
+  private var hosts: [HostProfile] { center.monitored.filter { hostFilter == nil || $0.id == hostFilter } }
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if center.selected.isEmpty {
+          onboarding
+        } else {
+          taskList
+        }
+      }
+      .navigationTitle("任务中心")
+      .navigationDestination(item: $handoff) { route in
+        if let worker = center.worker(route.hostID) {
+          ConversationView(initialSession: route.session)
+            .environmentObject(worker)
+            .id(HostTaskID(hostID: route.hostID, session: route.session))
+        } else {
+          ContentUnavailableView("主机已移除", systemImage: "desktopcomputer")
+        }
+      }
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button { activity = true } label: {
+            Label("任务动态", systemImage: center.history.unread > 0 ? "bell.badge.fill" : "bell")
+          }
+          .accessibilityIdentifier("tasks.activity")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button { settings = true } label: { Label("主机与通知", systemImage: "slider.horizontal.3") }
+            .accessibilityIdentifier("tasks.settings")
+        }
+      }
+      .sheet(isPresented: $settings) { TaskCenterSettings(router: router) }
+      .sheet(isPresented: $activity) {
+        TaskActivityView { row in
+          activity = false
+          review = row
+        }
+      }
+      .sheet(item: $review) { row in
+        if let worker = center.worker(row.host.id), center.selected.contains(row.host.id) {
+          TaskReviewView(row: row, store: worker) { session in
+            review = nil
+            open(row.host, session)
+          }
+        } else {
+          ContentUnavailableView("此主机已移除", systemImage: "desktopcomputer")
+        }
+      }
+      .onChange(of: center.selected) { _, selection in
+        if let id = hostFilter, !selection.contains(id) { hostFilter = nil }
+        if let review, !selection.contains(review.host.id) { self.review = nil }
+      }
+    }
+  }
+
+  private var onboarding: some View {
+    let empty = center.profiles.isEmpty
+    return List {
+      MoonBanner(title: "多主机协作", detail: "集中查看审批、异常与结果",
+                 label: empty ? "添加 AI 主机" : "选择主机",
+                 icon: empty ? "plus" : "desktopcomputer") {
+        if empty { router.addHost() } else { settings = true }
+      }
+      .listRowInsets(EdgeInsets())
+      .listRowBackground(Color.clear)
+      Section("在手机上接手任务") {
+        Label("跨主机查看进行中的任务", systemImage: "rectangle.stack")
+        Label("核对请求，逐项确认或回复", systemImage: "hand.raised")
+        Label("追踪异常和最近的任务结果", systemImage: "bell")
+      }
+    }
+  }
+
+  private var taskList: some View {
+    let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let rows = center.rows.filter { (hostFilter == nil || $0.host.id == hostFilter) && $0.matches(search) }
+    let groups = Dictionary(grouping: rows, by: \.scope)
+    let disconnected = hosts.filter { !center.online($0.id) }
+    let showHosts = (scope == .all || scope == .failures) && !disconnected.isEmpty
+    let visible: [TaskScope] = scope == .all ? [.attention, .failures, .active, .results] : [scope]
+    return List {
+      overview
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+
+      if showHosts {
+        Section("主机连接") {
+          ForEach(disconnected) { host in
+            if let worker = center.worker(host.id) { connection(host, worker) }
+          }
+        }
+      }
+      if !showHosts && visible.allSatisfy({ groups[$0] == nil }) {
+        ContentUnavailableView(
+          search.isEmpty ? "这里暂时没有任务" : "没有匹配的任务",
+          systemImage: search.isEmpty ? "checkmark.circle" : "magnifyingglass",
+          description: Text(search.isEmpty ? "下拉刷新，或切换主机和状态。" : "试试其他项目、会话或主机名。")
+        ).listRowBackground(Color.clear)
+      }
+      ForEach(visible) { section in
+        if let items = groups[section] {
+          Section {
+            ForEach(items) { row in
+              Button {
+                if row.scope == .active && row.online { open(row.host, row.session) }
+                else { review = row }
+              } label: { HostTaskRow(row: row) }
+              .buttonStyle(.plain)
+              .accessibilityIdentifier("tasks.item.\(row.host.id).\(row.session.sessionListID)")
+            }
+          } header: {
+            Text("\(section.heading) · \(items.count)")
+          } footer: {
+            if section == .results { Text("空闲会话按更新时间排列，打开可核对最后一轮输出。") }
+          }
+        }
+      }
+    }
+    .listStyle(.insetGrouped)
+    .listSectionSpacing(15)
+    .refreshable { await center.refreshAll() }
+    .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索主机、项目或任务")
+  }
+
+  private var overview: some View {
+    let online = center.monitored.filter { center.online($0.id) }.count
+    return VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Label("\(online) / \(center.selected.count) 台在线",
+              systemImage: online == center.selected.count ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+          .font(.subheadline.weight(.medium))
+          .foregroundStyle(online == center.selected.count ? Color.green : .orange)
+        Spacer()
+        Button("管理主机") { settings = true }
+          .font(.subheadline)
+          .accessibilityIdentifier("tasks.manage")
+      }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          chip(nil)
+          ForEach(center.monitored) { host in chip(host) }
+        }
+      }
+      HStack(spacing: 2) {
+        ForEach(TaskScope.allCases) { section in
+          Button {
+            scope = section
+          } label: {
+            Text(section.rawValue)
+              .font(.subheadline.weight(scope == section ? .semibold : .regular))
+              .foregroundStyle(scope == section ? Color.primary : .secondary)
+              .frame(maxWidth: .infinity, minHeight: 40)
+              .background {
+                if scope == section {
+                  RoundedRectangle(cornerRadius: 11).fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+                }
+              }
+              .contentShape(Rectangle())
+          }
+          .accessibilityIdentifier("tasks.scope.\(section.rawValue)")
+          .accessibilityAddTraits(scope == section ? .isSelected : [])
+        }
+      }
+      .padding(3)
+      .background(Color.secondary.opacity(0.11), in: RoundedRectangle(cornerRadius: 14))
+    }
+    .buttonStyle(.plain)
+    .padding(.vertical, 3)
+  }
+
+  private func chip(_ host: HostProfile?) -> some View {
+    let selected = host?.id == hostFilter
+    return Button { hostFilter = host?.id } label: {
+      HStack(spacing: 6) {
+        if let host {
+          Image(systemName: center.online(host.id) ? "desktopcomputer" : "wifi.slash")
+        }
+        Text(host?.name ?? "全部")
+      }
+      .font(.footnote.weight(.medium))
+      .lineLimit(1)
+      .padding(.horizontal, 11)
+      .padding(.vertical, 9)
+      .foregroundStyle(selected ? Color.white : .primary)
+      .background(selected ? Color(uiColor: .systemIndigo) : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
+    }
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityIdentifier("tasks.host.\(host?.id.uuidString ?? "all")")
+  }
+
+  private func connection(_ host: HostProfile, _ worker: AppStore) -> some View {
+    let syncing = worker.connectionState == .connecting || worker.connectionState.isConnected && worker.isNetworkAvailable
+    return HStack(spacing: 12) {
+      if syncing { ProgressView() } else { Image(systemName: "wifi.slash").foregroundStyle(.orange) }
+      VStack(alignment: .leading, spacing: 3) {
+        Text("\(host.name) · \(syncing ? "正在同步" : "离线")").font(.headline)
+        if let date = worker.lastListSync {
+          Text("上次同步 \(date.formatted(date: .abbreviated, time: .shortened))")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        if !syncing {
+          Button("查看连接详情") { router.open(host) }.font(.subheadline)
+        }
+      }
+      Spacer(minLength: 0)
+      if !syncing {
+        Button("重试") { Task { await center.refresh(host.id) } }.buttonStyle(.bordered)
+      }
+    }
+    .buttonStyle(.borderless)
+  }
+
+  private func open(_ host: HostProfile, _ item: AgentSession) {
+    guard center.selected.contains(host.id), center.online(host.id),
+          let current = center.profiles.first(where: { $0.id == host.id }) else {
+      router.bannerMessage = "主机已断开，请重连后再试。"
+      return
+    }
+    center.focus(current.id)
+    handoff = HostConversation(hostID: current.id, session: item)
+  }
+}
+
+private extension TaskScope {
+  var heading: String {
+    switch self {
+    case .attention: return "待审批与回复"
+    case .failures: return "任务异常"
+    case .results: return "最近结果"
+    default: return rawValue
+    }
+  }
+
+  var color: Color {
+    switch self {
+    case .attention: return .orange
+    case .failures: return .red
+    case .active: return .indigo
+    default: return .secondary
+    }
+  }
+
+  var symbol: String {
+    switch self {
+    case .attention: return "hand.raised.fill"
+    case .failures: return "exclamationmark.triangle.fill"
+    case .active: return "waveform.path.ecg"
+    default: return "text.alignleft"
+    }
+  }
+}
+
+private struct HostTaskRow: View {
+  let row: HostTask
+  var body: some View {
+    HStack(alignment: .top, spacing: 11) {
+      Image(systemName: row.scope.symbol)
+        .font(.headline)
+        .foregroundStyle(row.scope.color)
+        .frame(width: 34, height: 34)
+        .background(row.scope.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+        .accessibilityLabel(row.status)
+      VStack(alignment: .leading, spacing: 5) {
+        Text(row.session.title.isEmpty ? row.session.agent.displayName : row.session.title)
+          .font(.headline).lineLimit(2)
+        Text("\(row.host.name) · \(row.session.agent.displayName) · \(row.session.shortCwd)")
+          .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+        if !row.online {
+          Label("离线快照", systemImage: "wifi.slash").foregroundStyle(.orange).font(.caption)
+        } else if row.session.queuedCount > 0 {
+          Text("\(row.session.queuedCount) 条排队中").font(.caption).foregroundStyle(.secondary)
+        }
+        if row.online && row.session.status == .running {
+          RunLabel(title: RunStage(session: row.session, connected: true).title).font(.subheadline).lineLimit(2)
+        } else if !row.session.preview.isEmpty {
+          let preview = row.session.preview
+          Text(preview).font(.subheadline).lineLimit(2).foregroundStyle(.secondary)
+        }
+      }
+      Spacer(minLength: 0)
+      Text(row.session.updatedDate, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+    }
+    .padding(.vertical, 5)
+    .contentShape(Rectangle())
+    .privacySensitive()
+  }
+}
+
+private struct TaskCenterSettings: View {
+  @EnvironmentObject private var center: TaskCenter
+  @Environment(\.dismiss) private var dismiss
+  @ObservedObject var router: MoonshotRouter
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          ForEach(center.profiles) { host in
+            Toggle(isOn: Binding(get: { center.selected.contains(host.id) }, set: { value in
+              var ids = center.selected
+              if value { ids.insert(host.id) } else { ids.remove(host.id) }
+              center.setSelection(ids)
+            })) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text(host.name).font(.headline)
+                Text("\(host.user) · \(host.shortFingerprint)").font(.caption).foregroundStyle(.secondary)
+                if let date = center.worker(host.id)?.lastListSync {
+                  Text("上次同步 \(date.formatted(date: .abbreviated, time: .standard))")
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+              }
+            }
+          }
+          if center.profiles.count > 1 && center.selected.count != center.profiles.count {
+            Button("同步全部已配对主机") { center.setSelection(Set(center.profiles.map(\.id))) }
+              .accessibilityIdentifier("tasks.enableAll")
+          }
+          Button {
+            dismiss()
+            router.addHost()
+          } label: { Label("添加 AI 主机", systemImage: "plus") }
+        } header: {
+          Text("同步主机")
+        } footer: {
+          Text("选中的主机在前台独立刷新。关闭同步会断开当前连接，保留配对和远端任务。")
+        }
+        TaskAlertSettings()
+      }
+      .navigationTitle("主机与通知")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+    }
+  }
+}
+
+private struct TaskActivityView: View {
+  @EnvironmentObject private var center: TaskCenter
+  @Environment(\.dismiss) private var dismiss
+  let select: (HostTask) -> Void
+
+  var body: some View {
+    let available = Dictionary(uniqueKeysWithValues: center.rows.map { ($0.id, $0) })
+    NavigationStack {
+      List {
+        if center.history.notices.isEmpty {
+          ContentUnavailableView("暂无新动态", systemImage: "bell",
+            description: Text("同步后出现的审批、异常、断线与任务结束将在这里显示。"))
+            .listRowBackground(Color.clear)
+        } else {
+          Section {
+            ForEach(center.history.notices) { event in
+              let row = event.key.flatMap { available[$0] }
+              let host = center.profiles.first { $0.id == event.hostID }
+              Button { if let row { select(row) } } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                  Text("\(host?.name ?? "主机") · \(event.kind.message)").font(.subheadline.weight(.medium))
+                  Text(event.title).lineLimit(2)
+                  Text(event.time, style: .time).font(.caption).foregroundStyle(.secondary)
+                }.privacySensitive()
+              }
+              .buttonStyle(.plain)
+              .disabled(row == nil)
+            }
+          } footer: { Text("本次启动内保留最近 100 条动态。") }
+        }
+      }
+      .navigationTitle("任务动态")
+      .navigationBarTitleDisplayMode(.inline)
+      .onAppear { center.markRead() }
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+    }
+  }
+}

@@ -1,0 +1,117 @@
+import XCTest
+
+/// Opt in with the loopback fixture in scripts/moonshot-multihost.md.
+final class MultiHostTests: XCTestCase {
+  @MainActor
+  func testThreeMachines() throws {
+    #if targetEnvironment(simulator)
+    guard let path = ProcessInfo.processInfo.environment["MOONSHOT_QA_DIR"] else {
+      throw XCTSkip("Run with TEST_RUNNER_MOONSHOT_QA_DIR and a disposable, unpaired simulator.")
+    }
+    continueAfterFailure = false
+    let dir = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+    XCTAssertTrue(dir.path.hasPrefix("/private/tmp/moonshot-lab-") || dir.path.hasPrefix("/tmp/moonshot-lab-"))
+    func exists(_ file: String) -> Bool {
+      FileManager.default.fileExists(atPath: dir.appendingPathComponent(file).path)
+    }
+    func signal(_ file: String) throws {
+      try Data().write(to: dir.appendingPathComponent(file), options: .withoutOverwriting)
+    }
+    XCTAssertTrue(exists("ready"))
+    let app = XCUIApplication()
+    app.launch()
+    func capture(_ name: String) {
+      let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+      shot.name = name
+      shot.lifetime = .keepAlways
+      add(shot)
+    }
+    func contains(_ value: String) -> XCUIElement {
+      app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
+    }
+    func item(_ name: String) -> XCUIElement {
+      app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.item.' AND label CONTAINS %@", name)).firstMatch
+    }
+    func tap(_ element: XCUIElement, timeout: TimeInterval = 8) {
+      if !element.exists { XCTAssertTrue(element.waitForExistence(timeout: timeout)) }
+      element.tap()
+    }
+    XCTAssertTrue(app.buttons["workbench.add.redlander"].waitForExistence(timeout: 8))
+    for (key, name) in [("home","家里"),("office","办公室"),("server","服务器")] {
+      let raw = try String(contentsOf: dir.appendingPathComponent(key + ".invite"), encoding: .utf8)
+      let link = try XCTUnwrap(URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)))
+      let parts = try XCTUnwrap(URLComponents(url: link, resolvingAgainstBaseURL: false))
+      XCTAssertEqual(parts.scheme, "redlander")
+      XCTAssertEqual(parts.host, "lan")
+      let endpoint = try XCTUnwrap(parts.queryItems?.first { $0.name == "url" }?.value)
+      XCTAssertEqual(URL(string: endpoint)?.host, "127.0.0.1")
+      XCTAssertEqual(parts.queryItems?.first { $0.name == "name" }?.value, name)
+      app.open(link)
+      let pair = app.buttons["确认配对并保存"]
+      tap(pair)
+      XCTAssertTrue(pair.waitForNonExistence(timeout: 8))
+    }
+    let tasks = app.tabBars.buttons["任务中心"]
+    tap(tasks)
+    tap(app.buttons["tasks.settings"])
+    tap(app.buttons["tasks.enableAll"])
+    XCTAssertTrue(contains("上次同步").waitForExistence(timeout: 18))
+    capture("settings")
+    tap(app.buttons["完成"])
+    XCTAssertTrue(item("确认上线计划").waitForExistence(timeout: 18))
+    XCTAssertTrue(item("检查部署健康").waitForExistence(timeout: 10))
+    XCTAssertTrue(item("查看备份报告").waitForExistence(timeout: 10))
+    capture("center")
+    tap(app.buttons["tasks.scope.进行中"])
+    capture("running")
+    for (name, body) in [("检查家庭备份","家里已检查"),("审阅合并请求","办公室已检查"),("排查服务延迟","服务器已检查")] {
+      tap(item(name))
+      XCTAssertTrue(contains(body).waitForExistence(timeout: 9))
+      if name == "审阅合并请求" { capture("handoff") }
+      tap(app.navigationBars.buttons["BackButton"])
+    }
+    tap(app.buttons["tasks.scope.待处理"])
+    tap(item("查看备份报告"))
+    XCTAssertTrue(app.descendants(matching: .any)["tasks.desktopOnly"].waitForExistence(timeout: 6))
+    XCTAssertFalse(app.buttons["tasks.review"].exists)
+    capture("desktop")
+    tap(app.buttons["关闭"])
+    tap(item("确认上线计划"))
+    let reply = app.descendants(matching: .any)["tasks.reply"]
+    XCTAssertTrue(reply.waitForExistence(timeout: 8))
+    capture("approval")
+    tap(reply)
+    reply.typeText("Please check staging first.")
+    tap(app.buttons["tasks.review"])
+    XCTAssertFalse(exists("office.replied"))
+    tap(app.alerts.buttons["确认提交"].firstMatch)
+    XCTAssertTrue(contains("主机已收到回复").waitForExistence(timeout: 8))
+    tap(app.buttons["关闭"])
+    try signal("home.finish")
+    try signal("server.fail")
+    tap(app.buttons["tasks.scope.结果"])
+    XCTAssertTrue(contains("家里已完成检查").waitForExistence(timeout: 15))
+    XCTAssertTrue(exists("office.replied"))
+    XCTAssertFalse(exists("home.replied") || exists("server.replied"))
+    tap(item("确认上线计划"))
+    XCTAssertTrue(contains("办公室已收到手机回复").waitForExistence(timeout: 8))
+    capture("result")
+    tap(app.buttons["关闭"])
+    tap(app.buttons["tasks.scope.异常"])
+    XCTAssertTrue(item("排查服务延迟").waitForExistence(timeout: 14))
+    capture("failure")
+    try signal("server.stop")
+    XCTAssertTrue(contains("服务器 · 离线").waitForExistence(timeout: 18))
+    capture("offline")
+    tap(app.buttons["tasks.activity"])
+    XCTAssertTrue(contains("主机连接不可用").waitForExistence(timeout: 5))
+    capture("activity")
+    tap(app.buttons["完成"])
+    tap(app.buttons["tasks.scope.进行中"])
+    tap(item("审阅合并请求"))
+    XCTAssertTrue(contains("办公室已检查").waitForExistence(timeout: 8))
+    #else
+    throw XCTSkip("Simulator only.")
+    #endif
+  }
+}

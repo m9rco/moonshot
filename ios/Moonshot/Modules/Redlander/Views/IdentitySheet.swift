@@ -13,9 +13,9 @@ struct IdentitySheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Phone E2E Ed25519 Identity") {
+                Section("本机 Ed25519 身份") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Fingerprint")
+                        Text("指纹")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(fingerprint)
@@ -24,7 +24,7 @@ struct IdentitySheet: View {
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Public Key")
+                        Text("公钥")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(publicKeyLine)
@@ -40,7 +40,7 @@ struct IdentitySheet: View {
                         copied = true
                     } label: {
                         Label(
-                            copied ? "Copied to Clipboard" : "Copy Phone Public Key",
+                            copied ? "已复制" : "复制本机公钥",
                             systemImage: copied ? "checkmark.circle.fill" : "doc.on.doc"
                         )
                     }
@@ -48,16 +48,16 @@ struct IdentitySheet: View {
 
                 Section {
                     if let enrolledHost {
-                        LabeledContent("mTLS Relay Host", value: enrolledHost)
+                        LabeledContent("mTLS 中继主机", value: enrolledHost)
                         if hasIdentity {
-                            Label("Keychain SecIdentity active", systemImage: "checkmark.shield.fill")
+                            Label("设备证书可用", systemImage: "checkmark.shield.fill")
                                 .foregroundStyle(.green)
                         } else {
-                            Label("Certificate stored; Keychain identity unavailable", systemImage: "exclamationmark.triangle.fill")
+                            Label("证书已保存，钥匙串中的身份不可用", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                         }
                     } else {
-                        Text("Not enrolled (not required for Direct LAN or non-mTLS dev centers).")
+                        Text("本机尚未登记证书。局域网直连无需登记。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -67,16 +67,16 @@ struct IdentitySheet: View {
                             .foregroundStyle(.red)
                     }
                 } header: {
-                    Text("Public Center mTLS Certificate")
+                    Text("中继服务设备证书")
                 } footer: {
-                    Text("For public centers behind nginx mTLS, issue a certificate with `deploy/device-cert.py` and push `Documents/redlander-enrollment.json` via `xcrun devicectl`.")
+                    Text("若中继服务要求双向认证，请使用 `deploy/device-cert.py` 签发证书，再通过 `xcrun devicectl` 导入 `Documents/redlander-enrollment.json`。")
                 }
             }
-            .navigationTitle("Device Identity")
+            .navigationTitle("设备身份")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
             }
         }

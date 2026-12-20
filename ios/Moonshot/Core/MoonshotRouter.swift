@@ -1,11 +1,43 @@
-import Foundation
+import SwiftUI
 
-/// Routes incoming deep links (`moonshot://`, `redlander://`, `tmuxlink://`)
-/// to the right Lander module and selects its tab automatically.
+/// A single owner for each tab's stack. Switching tabs alone preserves the other stacks.
 @MainActor
 final class MoonshotRouter: ObservableObject {
-  @Published var selectedTab: MoonshotTab = .redlander
+  @Published var selectedTab: MoonshotTab = .hub
+  @Published var aiPath = NavigationPath()
+  @Published var terminalPath: [ClientProfile] = []
+  @Published var showPairSheet = false
   @Published var bannerMessage: String?
+
+  func open(_ host: HostProfile, session: AgentSession? = nil) {
+    var path = NavigationPath()
+    path.append(host)
+    if let session { path.append(HostConversation(hostID: host.id, session: session)) }
+    aiPath = path
+    selectedTab = .redlander
+  }
+
+  func open(_ client: ClientProfile) {
+    terminalPath = [client]
+    selectedTab = .bluelander
+  }
+
+  func addHost() {
+    selectedTab = .redlander
+    showPairSheet = true
+  }
+
+  @discardableResult
+  func openShortcut(_ type: String) -> Bool {
+    switch type {
+    case "moonshot.hub": selectedTab = .hub
+    case "moonshot.tasks": selectedTab = .tasks
+    case "moonshot.ai": selectedTab = .redlander
+    case "moonshot.terminal": selectedTab = .bluelander
+    default: return false
+    }
+    return true
+  }
 
   enum RouteDecision: Equatable {
     case redlander(URL)
@@ -15,65 +47,67 @@ final class MoonshotRouter: ObservableObject {
   }
 
   static func classify(_ url: URL) -> RouteDecision {
-    let scheme = (url.scheme ?? "").lowercased()
+    // Pairing credentials must never be included in alerts.
+    let invalid = RouteDecision.unsupported("无法识别此链接，请检查是否复制了完整的配对或配置链接。")
+    guard url.absoluteString.utf8.count <= 8192,
+          var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil
+    else { return invalid }
+    let keys = (parts.queryItems ?? []).map(\.name)
+    guard Set(keys).count == keys.count else { return invalid }
+
+    let scheme = parts.scheme?.lowercased()
+    let host = parts.host?.lowercased() ?? ""
+    let path = parts.percentEncodedPath
+    var action = host
+    let tab: MoonshotTab
     switch scheme {
-    case "redlander":
-      return .redlander(url)
-    case "tmuxlink":
-      return .bluelander(url)
+    case "tmuxlink", "redlander":
+      guard path.isEmpty || path == "/" else { return invalid }
+      tab = scheme == "redlander" ? .redlander : .bluelander
     case "moonshot":
-      let host = (url.host ?? "").lowercased()
-      let pathParts = url.pathComponents.filter { $0 != "/" }.map { $0.lowercased() }
-      if host == "redlander" || host == "red" {
-        if let rewritten = rewriteMoonshotURL(url, targetScheme: "redlander", pathParts: pathParts) {
-          return .redlander(rewritten)
-        }
-        return .selectTab(.redlander)
-      }
-      if host == "bluelander" || host == "blue" || host == "tmux" || host == "tmuxlink" {
-        if let rewritten = rewriteMoonshotURL(url, targetScheme: "tmuxlink", pathParts: pathParts) {
-          return .bluelander(rewritten)
-        }
-        return .selectTab(.bluelander)
-      }
-      if host == "hub" || host == "landers" || host.isEmpty {
+      switch host {
+      case "pair":
+        guard path.isEmpty || path == "/" else { return invalid }
+        // Both protocols carry code and pin. Only terminal invites carry center/id.
+        let terminal = keys.contains("id") || keys.contains("center")
+        guard keys.contains("host") != terminal else { return invalid }
+        tab = terminal ? .bluelander : .redlander
+      case "tasks":
+        guard (path.isEmpty || path == "/"), parts.query == nil else { return invalid }
+        return .selectTab(.tasks)
+      case "hub", "landers", "":
+        guard (path.isEmpty || path == "/"), parts.query == nil else { return invalid }
         return .selectTab(.hub)
-      }
-      if host == "pair" {
-        // Infer Redlander vs Bluelander pairing link by query parameters.
-        let queryNames = Set((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map(\.name))
-        if queryNames.contains("code") || queryNames.contains("pin") && !queryNames.contains("id") {
-          return .redlander(rewritingScheme(url, to: "redlander") ?? url)
+      case "redlander", "red", "bluelander", "blue", "tmux", "tmuxlink":
+        tab = ["redlander", "red"].contains(host) ? .redlander : .bluelander
+        if path.isEmpty || path == "/" {
+          return parts.query == nil ? .selectTab(tab) : invalid
         }
-        return .bluelander(rewritingScheme(url, to: "tmuxlink") ?? url)
+        action = String(path.dropFirst()).lowercased()
+      default: return invalid
       }
-      return .unsupported("未识别的 Moonshot 链接：\(url.absoluteString)")
-    default:
-      return .unsupported("不支持的链接协议：\(scheme)")
+    default: return invalid
     }
-  }
 
-  private static func rewriteMoonshotURL(_ url: URL, targetScheme: String, pathParts: [String]) -> URL? {
-    guard let action = pathParts.first, !action.isEmpty else { return nil }
-    var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    comps?.scheme = targetScheme
-    comps?.host = action
-    let rest = pathParts.dropFirst()
-    comps?.path = rest.isEmpty ? "" : "/" + rest.joined(separator: "/")
-    return comps?.url
-  }
-
-  private static func rewritingScheme(_ url: URL, to scheme: String) -> URL? {
-    var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    comps?.scheme = scheme
-    return comps?.url
+    let isAI = tab == .redlander
+    guard action == "pair" || action == (isAI ? "lan" : "client") else { return invalid }
+    parts.scheme = isAI ? "redlander" : "tmuxlink"
+    parts.host = action
+    parts.path = ""
+    guard let target = parts.url else { return invalid }
+    return isAI ? .redlander(target) : .bluelander(target)
   }
 
   func route(_ url: URL, redlander: AppStore, bluelanderLinks: ClientImportLinks) {
     switch Self.classify(url) {
     case .redlander(let target):
+      guard let invite = PairingInvite.parse(target.absoluteString) else {
+        bannerMessage = "AI 主机配对链接无效，请重新生成并复制完整链接。"
+        return
+      }
       selectedTab = .redlander
-      redlander.handleIncomingURL(target)
+      redlander.incomingInvite = invite
     case .bluelander(let target):
       selectedTab = .bluelander
       bluelanderLinks.open(target)
@@ -94,6 +128,6 @@ final class MoonshotRouter: ObservableObject {
       route(url, redlander: redlander, bluelanderLinks: bluelanderLinks)
       return
     }
-    bannerMessage = "请粘贴 redlander://、tmuxlink:// 或 moonshot:// 格式的配对/配置链接。"
+    bannerMessage = "请粘贴 redlander://、tmuxlink:// 或 moonshot:// 格式的配对或配置链接。"
   }
 }

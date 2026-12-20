@@ -119,10 +119,6 @@ final class ProfileStore: ObservableObject {
   }
 }
 
-private let mint = LanderPalette.bluelander.highlight
-private let ink = LanderPalette.bluelander.surface
-private let panel = LanderPalette.bluelander.panel
-
 final class WorkspaceActivity: ObservableObject {
   @Published var isActive = false
 }
@@ -131,7 +127,7 @@ private enum SessionListAvailable: EnvironmentKey {
   static let defaultValue = true
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
   var sessionListAvailable: Bool {
     get { self[SessionListAvailable.self] }
     set { self[SessionListAvailable.self] = newValue }
@@ -153,12 +149,17 @@ struct PastedClientConfiguration: Transferable {
 
 final class ClientImportLinks: ObservableObject {
   enum Request {
+    case newClient
     case review(ClientProfile)
     case pair(HostPairing)
     case invalid(String)
   }
 
   @Published private(set) var requests: [Request] = []
+
+  func requestNewClient() {
+    requests.append(.newClient)
+  }
 
   func open(_ url: URL) {
     guard url.scheme?.lowercased() == "tmuxlink" else { return }
@@ -176,41 +177,64 @@ final class ClientImportLinks: ObservableObject {
 }
 
 struct Workspace: View {
-  @ObservedObject var enrollment = EnrollmentStatus()
-  @ObservedObject var clientLinks = ClientImportLinks()
-  @ObservedObject var activity = WorkspaceActivity()
-  @StateObject private var store = ProfileStore()
-  @State private var path: [ClientProfile] = []
+  @ObservedObject var enrollment: EnrollmentStatus
+  @ObservedObject var clientLinks: ClientImportLinks
+  @ObservedObject var activity: WorkspaceActivity
+  @ObservedObject var store: ProfileStore
+  @Binding var path: [ClientProfile]
   @State private var editor: ClientProfile?
   @State private var pairing: HostPairing?
   @State private var importedID: UUID?
   @State private var message: String?
+  @State private var pendingRemoval: ClientProfile?
+
   var body: some View {
     NavigationStack(path: $path) {
       clientList
-        .scrollContentBackground(.hidden).background(ink).navigationTitle("Bluelander")
+        .navigationTitle("终端")
         .toolbar {
-          ToolbarItem(placement: .navigationBarTrailing) {
-            Menu {
-              Button(action: copyKey) { Label("复制手机 SSH 公钥", systemImage: "key") }
-            } label: { Image(systemName: "ellipsis.circle") }
-            .accessibilityLabel("工作区设置")
+          ToolbarItem(placement: .topBarLeading) {
+            Button(action: copyKey) {
+              Label("复制手机 SSH 公钥", systemImage: "key")
+            }
+          }
+          ToolbarItem(placement: .topBarTrailing) {
+            Button { editor = ClientProfile() } label: {
+              Label("添加终端主机", systemImage: "plus")
+            }
+            .accessibilityIdentifier("clients.create")
           }
         }
-        .navigationDestination(for: ClientProfile.self) { Sessions(client: $0).id($0) }
+        .navigationDestination(for: ClientProfile.self) { TerminalSessionsView(client: $0).id($0) }
+        .alert(
+          "移除终端主机？",
+          isPresented: Binding(
+            get: { pendingRemoval != nil },
+            set: { if !$0 { pendingRemoval = nil } }
+          ),
+          presenting: pendingRemoval
+        ) { client in
+          Button("移除", role: .destructive) {
+            guard store.clients.contains(client) else {
+              message = "主机配置已变更，请核对后再移除。"
+              return
+            }
+            store.remove(client.id)
+          }
+          Button("取消", role: .cancel) {}
+        } message: { client in
+          Text("将从本机移除「\(client.name)」的配置和为它导入的证书。远端 tmux 会话会继续运行。")
+        }
     }
-    .tint(mint).preferredColorScheme(.dark)
-    .environment(\.sessionListAvailable, activity.isActive && editor == nil && pairing == nil && message == nil)
+    .environment(\.sessionListAvailable, activity.isActive && editor == nil && pairing == nil && message == nil && pendingRemoval == nil)
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
       RelayIdentity.clearCache()
       Identity.clearCache()
     }
     .onReceive(enrollment.$error) { if let error = $0 { message = error } }
-    .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-      store.importBootstrapIfPresent()
-    }
     .task(id: clientLinks.requests.count) { reviewNextLink() }
-    .onChange(of: message) { if $0 == nil { reviewNextLink() } }
+    .onChange(of: message) { _, current in if current == nil { reviewNextLink() } }
+    .onChange(of: pendingRemoval) { _, current in if current == nil { reviewNextLink() } }
     .sheet(
       item: $editor,
       onDismiss: {
@@ -237,34 +261,49 @@ struct Workspace: View {
 
   private var clientList: some View {
     List {
-      Section {
-        ForEach(store.clients) { client in
-          NavigationLink(value: client) { ClientRow(client: client) }
-            .swipeActions(allowsFullSwipe: false) {
-              Button("删除", role: .destructive) { store.remove(client.id) }
-              Button("编辑") { editor = client }.tint(.blue)
-            }
-            .contextMenu {
-              Button("编辑客户端") { editor = client }
-              Button("复制客户端配置") { copyConfiguration(client) }
+      if store.clients.isEmpty {
+        ContentUnavailableView {
+          Label("连接终端主机", systemImage: "terminal")
+        } description: {
+          Text("粘贴电脑生成的配对链接，核对 SSH 指纹后就能在手机上继续 tmux 会话。")
+        } actions: {
+          Button("手动添加主机") { editor = ClientProfile() }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("clients.create.empty")
+        }
+        .listRowBackground(Color.clear)
+      } else {
+        Section("终端主机") {
+          ForEach(store.clients) { client in
+            NavigationLink(value: client) { ClientRow(client: client) }
+              .swipeActions(allowsFullSwipe: false) {
+                Button("移除", role: .destructive) { pendingRemoval = client }
+                Button("编辑") { editor = client }.tint(.blue)
+              }
+              .contextMenu {
+                Button { editor = client } label: { Label("编辑主机", systemImage: "pencil") }
+                Button { copyConfiguration(client) } label: {
+                  Label("复制客户端配置", systemImage: "doc.on.doc")
+                }
                 .accessibilityIdentifier("clients.copy.configuration")
-            }
+                Button(role: .destructive) { pendingRemoval = client } label: {
+                  Label("移除主机", systemImage: "trash")
+                }
+              }
+          }
         }
-        Button {
-          editor = ClientProfile()
-        } label: {
-          Label("添加客户端", systemImage: "plus")
-        }
-        LabeledContent("导入客户端配置") {
+      }
+      Section {
+        LabeledContent("配对链接或配置") {
           PasteButton(payloadType: PastedClientConfiguration.self, onPaste: importConfiguration)
-            .accessibilityLabel("粘贴导入客户端配置")
+            .accessibilityLabel("粘贴配对链接或客户端配置")
             .accessibilityIdentifier("clients.import.paste")
         }
-      } header: {
-        Text("客户端  ·  \(store.clients.count)").font(.caption.monospaced())
+      } footer: {
+        Text("可导入 Tmux Link 共享链接、JSON 配置或 WSS 地址。")
       }
-      .listRowBackground(panel)
     }
+    .listStyle(.insetGrouped)
   }
 
   private func importConfiguration(_ items: [PastedClientConfiguration]) {
@@ -290,8 +329,10 @@ struct Workspace: View {
   }
 
   private func reviewNextLink() {
-    guard editor == nil, pairing == nil, message == nil, let request = clientLinks.takeNext() else { return }
+    guard editor == nil, pairing == nil, message == nil, pendingRemoval == nil,
+          let request = clientLinks.takeNext() else { return }
     switch request {
+    case .newClient: editor = ClientProfile()
     case .review(let draft): review(draft)
     case .pair(let offer): pairing = offer
     case .invalid(let error): message = error
@@ -318,17 +359,21 @@ struct Workspace: View {
 private struct ClientRow: View {
   let client: ClientProfile
   private var address: String {
-    let suffix = client.route.isEmpty ? "" : " / " + client.route
-    return "\(client.user) · \(client.host)\(suffix)"
+    let port = client.port == 443 ? "" : ":\(client.port)"
+    let route = client.route.isEmpty ? "" : "/" + client.route
+    return "\(client.user)@\(client.relayHost)\(port)\(route)"
   }
   var body: some View {
-    HStack(spacing: 14) {
-      Image(systemName: "server.rack").font(.title2).foregroundStyle(mint)
+    Label {
       VStack(alignment: .leading, spacing: 5) {
         Text(client.name).font(.headline)
-        Text(address).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+        Text(address).font(.subheadline.monospaced()).foregroundStyle(.secondary)
+          .lineLimit(2).truncationMode(.middle)
       }
-    }.padding(.vertical, 8)
+      .padding(.vertical, 5)
+    } icon: {
+      Image(systemName: "server.rack").foregroundStyle(.tint)
+    }
   }
 }
 
@@ -401,7 +446,7 @@ private struct ProfileEditor: View {
             }.disabled(!client.valid || (UInt16(port) ?? 0) == 0)
           }
         }
-    }.preferredColorScheme(.dark).tint(mint)
+    }
       .fileImporter(
         isPresented: $pickingCertificate,
         allowedContentTypes: [
@@ -442,430 +487,6 @@ private struct ProfileEditor: View {
           get: { certificateError != nil },
           set: { if !$0 { certificateError = nil } })
       ) { Button("好") {} }
-  }
-}
-
-@MainActor
-final class SessionListModel: ObservableObject {
-  enum Activity: Equatable {
-    case running, waiting
-    var title: String { self == .running ? "正在处理或输出" : "正在等待输入" }
-  }
-  private struct Sample {
-    let instance: String
-    let value: String
-  }
-  enum Phase: Equatable { case reading, ready, failed }
-  @Published private(set) var sessions: [RemoteSession] = []
-  @Published private(set) var indicators: [Int64: Activity] = [:]
-  @Published private(set) var failure: String?
-  @Published private(set) var loading = true
-  @Published private(set) var lastSynced: Date?
-  @Published private(set) var syncMilliseconds: UInt32?
-  private var revision = 0
-  private var fetching = false
-  private var samples: [Int64: Sample] = [:]
-  private let fetch: (ClientProfile) async throws -> [RemoteSession]
-
-  init(fetch: @escaping (ClientProfile) async throws -> [RemoteSession] = SessionDirectory.fetch) {
-    self.fetch = fetch
-  }
-
-  var phase: Phase {
-    if failure != nil { return .failed }
-    return loading ? .reading : .ready
-  }
-
-  func refresh(_ client: ClientProfile, quietly: Bool = false) async -> [RemoteSession]? {
-    if quietly && fetching { return nil }
-    revision &+= 1
-    let request = revision
-    let started = ContinuousClock.now
-    fetching = true
-    if !quietly && !loading { loading = true }
-    defer {
-      if request == revision {
-        fetching = false
-        if loading { loading = false }
-      }
-    }
-    do {
-      let items: [RemoteSession]
-      do {
-        items = try await fetch(client)
-      } catch {
-        guard !quietly, sessions.isEmpty, request == revision, !Task.isCancelled,
-              Self.shouldAutoRetry(error) else { throw error }
-        try await Task.sleep(for: .milliseconds(700))
-        guard request == revision, !Task.isCancelled else { return nil }
-        items = try await fetch(client)
-      }
-      guard request == revision, !Task.isCancelled else { return nil }
-      recordActivity(items)
-      // Samples are transient. Publishing a new list for every changing token
-      // would redraw rows even while their visible running state stays the same.
-      var sorted = items.map { item -> RemoteSession in
-        var row = item
-        row.activitySample = nil
-        return row
-      }
-      sorted.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-      if sessions != sorted { sessions = sorted }
-      if failure != nil { failure = nil }
-      lastSynced = Date()
-      syncMilliseconds = Self.milliseconds(since: started)
-      return sessions
-    } catch {
-      if request == revision, !Task.isCancelled {
-        clearActivity()
-        failure = error.localizedDescription
-        syncMilliseconds = nil
-      }
-      return nil
-    }
-  }
-
-  static func milliseconds(since started: ContinuousClock.Instant) -> UInt32 {
-    let (seconds, attoseconds) = started.duration(to: .now).components
-    let value = seconds * 1_000 + attoseconds / 1_000_000_000_000_000
-    return UInt32(clamping: max(0, value))
-  }
-
-  private static func shouldAutoRetry(_ error: Error) -> Bool {
-    if error is CancellationError { return false }
-    let text = error.localizedDescription.lowercased()
-    for permanent in ["rejected", "fingerprint", "host key", "证书", "私钥", "公钥", "无效"] {
-      if text.contains(permanent) { return false }
-    }
-    return true
-  }
-
-  func clearActivity() {
-    samples.removeAll()
-    if !indicators.isEmpty { indicators = [:] }
-  }
-
-  private func recordActivity(_ sessions: [RemoteSession]) {
-    var observed: [Int64: Sample] = [:]
-    var next: [Int64: Activity] = [:]
-    for session in sessions {
-      switch session.activitySignal {
-      case .running: next[session.id] = .running
-      case .waiting: next[session.id] = .waiting
-      case .observing:
-        guard let instance = session.managedInstance, !instance.isEmpty,
-              let sample = session.activitySample, !sample.isEmpty else { continue }
-        observed[session.id] = Sample(instance: instance, value: sample)
-        if let previous = samples[session.id], previous.instance == instance, previous.value != sample {
-          next[session.id] = .running
-        }
-      case .idle, nil: break
-      }
-    }
-    samples = observed
-    if indicators != next { indicators = next }
-  }
-
-  var activityPollInterval: Duration? {
-    guard sessions.contains(where: { $0.activitySignal != nil })
-    else { return nil }
-    if failure != nil { return .seconds(20) }
-    return sessions.contains(where: { $0.activitySignal == .observing || $0.activitySignal == .running }) ? .seconds(4) : .seconds(8)
-  }
-
-  func insert(_ session: RemoteSession) {
-    var row = session
-    row.activitySample = nil
-    var next = sessions.filter { $0.id != row.id }
-    next.append(row)
-    next.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    sessions = next
-    if failure != nil { failure = nil }
-    lastSynced = Date()
-  }
-
-  func matching(_ query: String) -> [RemoteSession] {
-    let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !term.isEmpty else { return sessions }
-    return sessions.filter {
-      $0.name.localizedCaseInsensitiveContains(term) || $0.directory?.localizedCaseInsensitiveContains(term) == true
-    }
-  }
-}
-
-private struct Sessions: View {
-  @Environment(\.sessionListAvailable) private var workspaceAvailable
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  let client: ClientProfile
-  @StateObject private var directory = SessionListModel()
-  @State private var onScreen = false
-  @State private var creatingSession = false
-  @State private var createdSession: RemoteSession?
-
-  private var observing: Bool {
-    onScreen && workspaceAvailable
-  }
-  private var retrying: Bool { observing && directory.failure != nil }
-  private var recentDirectories: [String] {
-    var seen = Set<String>()
-    var out: [String] = []
-    for session in directory.sessions {
-      guard let dir = session.directory?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !dir.isEmpty, seen.insert(dir).inserted else { continue }
-      out.append(dir)
-      if out.count >= 6 { break }
-    }
-    return out
-  }
-
-  var body: some View {
-    List {
-      Section {
-        if directory.loading && directory.sessions.isEmpty {
-          ProgressView("正在读取会话…")
-        } else if directory.sessions.isEmpty {
-          if let reason = directory.failure {
-            VStack(alignment: .leading, spacing: 6) {
-              Text("会话列表暂时读取失败").font(.subheadline.weight(.medium))
-              Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-            }.padding(.vertical, 4)
-            Button {
-              Task { await refresh() }
-            } label: {
-              Label("重试读取会话", systemImage: "arrow.clockwise")
-            }
-            NavigationLink("打开兼容终端") { TerminalView(client: client, session: nil) }
-          } else {
-            Text("暂无会话").foregroundStyle(.secondary)
-            Button {
-              creatingSession = true
-            } label: {
-              Label("新建 tmux 会话", systemImage: "plus")
-            }
-            .accessibilityIdentifier("sessions.create.empty")
-          }
-        }
-        ForEach(directory.sessions) { session in
-          let activity = observing ? directory.indicators[session.id] : nil
-          NavigationLink {
-            TerminalView(client: client, session: session)
-          } label: {
-            Label {
-              VStack(alignment: .leading, spacing: 4) {
-                Text(session.name).font(.body.monospaced())
-                if let directory = session.directory, !directory.isEmpty {
-                  Text(directory).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                }
-              }.padding(.vertical, 7)
-            } icon: {
-              sessionActivityIcon(activity)
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityValue(activity?.title ?? "").contextMenu {
-            Button("复制会话名称") { UIPasteboard.general.string = session.name }
-            if let directory = session.directory, !directory.isEmpty {
-              Button("复制工作目录") { UIPasteboard.general.string = directory }
-            }
-          }
-        }
-      } header: {
-        Text("tmux 会话").font(.caption.monospaced())
-      }.listRowBackground(panel)
-    }.scrollContentBackground(.hidden).background(ink).navigationTitle(client.name)
-      .navigationBarTitleDisplayMode(.inline)
-      .refreshable { await refresh() }
-      .toolbar {
-        ToolbarItemGroup(placement: .navigationBarTrailing) {
-          Button { creatingSession = true } label: {
-            Image(systemName: "plus")
-          }
-          .accessibilityLabel("新建会话")
-          .accessibilityIdentifier("sessions.create")
-          Button { Task { await refresh() } } label: {
-            Image(systemName: "arrow.clockwise")
-          }.disabled(directory.loading).accessibilityLabel("刷新会话")
-        }
-      }
-      .sheet(isPresented: $creatingSession) {
-        BluelanderNewSessionSheet(client: client, recentDirectories: recentDirectories) { created, openNow in
-          directory.insert(created)
-          if openNow {
-            createdSession = created
-          }
-        }
-      }
-      .navigationDestination(
-        isPresented: Binding(
-          get: { createdSession != nil },
-          set: { if !$0 { createdSession = nil } }
-        )
-      ) {
-        if let created = createdSession {
-          TerminalView(client: client, session: created)
-        }
-      }
-      .onAppear { onScreen = true }
-      .onDisappear { onScreen = false }
-      .task(id: observing) {
-        directory.clearActivity()
-        if observing { await refresh() }
-      }
-      // Retry quietly only after an error; avoid aggressive background list polling
-      // that competes with terminal connections for host standby tunnels.
-      .task(id: retrying) {
-        guard retrying else { return }
-        while !Task.isCancelled {
-          do { try await Task.sleep(for: .seconds(5)) } catch { return }
-          guard !Task.isCancelled, directory.failure != nil else { return }
-          await refresh(quietly: true)
-        }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .tmuxLinkNetworkPathChanged)) { note in
-        guard observing, directory.failure != nil,
-              (note.userInfo?["satisfied"] as? Bool) == true else { return }
-        Task { await refresh(quietly: true) }
-      }
-  }
-
-  @ViewBuilder
-  private func sessionActivityIcon(_ activity: SessionListModel.Activity?) -> some View {
-    Group {
-      if activity == .running && !reduceMotion {
-        ProgressView().progressViewStyle(.circular).controlSize(.small).tint(mint)
-      } else {
-        let iconName = activity == .running ? "hourglass" : (activity == .waiting ? "text.bubble" : "rectangle.split.2x1")
-        let iconColor: Color = activity == .waiting ? .secondary : mint
-        Image(systemName: iconName)
-          .foregroundStyle(iconColor)
-      }
-    }
-    .frame(width: 22, height: 22)
-    .accessibilityHidden(true)
-  }
-
-  @MainActor private func refresh(quietly: Bool = false) async {
-    _ = await directory.refresh(client, quietly: quietly)
-  }
-}
-
-private struct BluelanderNewSessionSheet: View {
-  @Environment(\.dismiss) private var dismiss
-  let client: ClientProfile
-  let recentDirectories: [String]
-  let onCreated: (RemoteSession, Bool) -> Void
-
-  @State private var name = ""
-  @State private var directory = ""
-  @State private var openImmediately = true
-  @State private var submitting = false
-  @State private var errorMessage: String?
-
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          TextField("会话名称（留空自动编号）", text: $name)
-            .font(.body.monospaced())
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .disabled(submitting)
-          TextField("工作目录（留空使用主目录，如 ~/work）", text: $directory)
-            .font(.body.monospaced())
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .disabled(submitting)
-          Toggle("创建后立即打开终端", isOn: $openImmediately)
-            .disabled(submitting)
-        } header: {
-          Text("新建 tmux 会话")
-        } footer: {
-          Text("会话名称不能包含 : 或 .；留空时由 tmux 自动分配编号。")
-        }
-
-        if !recentDirectories.isEmpty {
-          Section("快速选择已有目录") {
-            ForEach(recentDirectories, id: \.self) { dir in
-              Button {
-                directory = dir
-                errorMessage = nil
-              } label: {
-                HStack(spacing: 8) {
-                  Image(systemName: directory == dir ? "checkmark.circle.fill" : "folder")
-                    .foregroundStyle(directory == dir ? mint : .secondary)
-                  Text(dir)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                }
-              }
-              .disabled(submitting)
-            }
-          }
-        }
-
-        if let errorMessage {
-          Section {
-            Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-              .font(.footnote)
-              .foregroundStyle(.orange)
-          }
-        }
-      }
-      .navigationTitle("新建会话")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .cancellationAction) {
-          Button("取消") { dismiss() }
-            .disabled(submitting)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-          if submitting {
-            ProgressView()
-          } else {
-            Button("创建") {
-              Task { await submit() }
-            }
-            .fontWeight(.semibold)
-            .accessibilityIdentifier("sessions.create.confirm")
-          }
-        }
-      }
-    }
-    .preferredColorScheme(.dark)
-    .tint(mint)
-    .interactiveDismissDisabled(submitting)
-  }
-
-  @MainActor
-  private func submit() async {
-    errorMessage = nil
-    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    let trimmedDirectory = directory.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !trimmedName.isEmpty {
-      if trimmedName.utf8.count > 64 || trimmedName.contains(":") || trimmedName.contains(".")
-        || trimmedName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
-      {
-        errorMessage = "会话名称无效（不能包含 :、. 或控制字符，且不超过 64 字节）。"
-        return
-      }
-    }
-    submitting = true
-    defer { submitting = false }
-    do {
-      let created = try await SessionDirectory.create(
-        client,
-        name: trimmedName.isEmpty ? nil : trimmedName,
-        directory: trimmedDirectory.isEmpty ? nil : trimmedDirectory
-      )
-      dismiss()
-      onCreated(created, openImmediately)
-    } catch is CancellationError {
-      return
-    } catch {
-      errorMessage = error.localizedDescription
-    }
   }
 }
 
@@ -924,6 +545,8 @@ struct TerminalView: View {
     }
       .ignoresSafeArea(.keyboard, edges: .bottom)
       .background(Color(uiColor: Screen.surface).ignoresSafeArea())
+      .environment(\.colorScheme, .dark)
+      .tint(LanderPalette.bluelander.highlight)
       .toolbar(.hidden, for: .navigationBar)
       .toolbar(.hidden, for: .tabBar)
       .persistentSystemOverlays(.hidden)

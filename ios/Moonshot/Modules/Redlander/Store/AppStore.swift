@@ -27,11 +27,49 @@ final class AppStore: ObservableObject {
 
     @Published var hosts: [HostProfile] = []
     @Published var activeHost: HostProfile?
-    @Published var connectionState: ConnectionState = .disconnected
+    @Published var connectionState: ConnectionState = .disconnected {
+        didSet { if oldValue != connectionState { onStateChange?() } }
+    }
     @Published var connectionStatusDetail: String?
     @Published var hostOverview: HostOverview?
     @Published var workspaces: [String] = []
-    @Published var sessions: [AgentSession] = []
+    @Published var sessions: [AgentSession] = [] {
+        didSet { if oldValue != sessions { onStateChange?() } }
+    }
+    // Only a completed list RPC advances freshness. A cached or optimistic update cannot do so.
+    private(set) var lastListSync: Date?
+    var onListSync: (() -> Void)?
+    var onStateChange: (() -> Void)?
+    private weak var catalog: AppStore?
+    private(set) var hostBinding: UUID?
+    private var retired = false
+    private var listRevision = 0
+    private var polling = false
+    var isMonitored = false
+    var conversationOwner: UUID?
+
+    convenience init(boundTo host: HostProfile, catalog: AppStore) {
+        self.init(prepareDevice: false)
+        hostBinding = host.id
+        self.catalog = catalog
+        hosts = [host]
+        isOnWiFi = catalog.isOnWiFi
+        isNetworkAvailable = catalog.isNetworkAvailable
+    }
+
+    func retire() {
+        retired = true
+        onListSync = nil
+        onStateChange = nil
+        disconnect()
+    }
+
+    private func recordList(_ list: [AgentSession], hostID: UUID) {
+        sessions = list
+        cachedSessionsByHost[hostID] = list
+        lastListSync = Date()
+        onListSync?()
+    }
     @Published var archivedSessions: [AgentSession] = []
     @Published var isLoadingSessions = false
     @Published var isLoadingArchived = false
@@ -70,57 +108,67 @@ final class AppStore: ObservableObject {
     @Published var isOnWiFi: Bool = true
     @Published var isNetworkAvailable: Bool = true
 
-    private let client = AgentClient()
+    // A client belongs to exactly one connection. Its identity also fences late RPCs
+    // and stream events, even if the user reconnects to the same host.
+    private var client = AgentClient()
     private let pathMonitor = NWPathMonitor()
     private let pathMonitorQueue = DispatchQueue(label: "dev.redlander.network-monitor")
     private var hasReceivedInitialPath = false
     private var activeSubscribedKey: (AgentKind, String)?
-    private var connectGeneration: Int = 0
-    private var isConnecting = false
+    private var isConnecting: Bool { activeConnectTask != nil }
     private var activeConnectTask: Task<Void, Never>?
     /// Stale-while-revalidate memory caches so switching hosts or reopening chats renders at 0ms.
     private var cachedOverviewByHost: [UUID: HostOverview] = [:]
     private var cachedSessionsByHost: [UUID: [AgentSession]] = [:]
     private var cachedEntriesBySession: [String: [TranscriptEntry]] = [:]
 
-    init() {
+    init(prepareDevice: Bool = true) {
+        guard prepareDevice else { return }
         loadHosts()
         refreshDeviceIdentityAndBootstrap()
         startNetworkMonitor()
+    }
 
-        Task { [weak self] in
-            guard let self else { return }
-            await self.client.setHandlers(
-                onEvent: { [weak self] event in
-                    Task { @MainActor in
-                        self?.handleStreamEvent(event)
+    private func installHandlers(on client: AgentClient) async {
+        await client.setHandlers(
+            onEvent: { [weak self, weak client] event in
+                Task { @MainActor in
+                    guard let self, self.client === client else { return }
+                    self.handleStreamEvent(event)
+                }
+            },
+            onDisconnect: { [weak self, weak client] reason in
+                Task { @MainActor in
+                    guard let self, self.client === client else { return }
+                    let wasConnected = self.connectionState.isConnected
+                    guard let reason else {
+                        self.connectionState = .disconnected
+                        return
                     }
-                },
-                onDisconnect: { [weak self] reason in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        let wasConnected = self.connectionState.isConnected
-                        if let reason {
-                            self.connectionState = .failed(reason)
-                            // Automatically recover when an active connection drops (Wi-Fi -> 5G or Wi-Fi -> Wi-Fi),
-                            // without spinning in a loop if a fresh connect() already failed.
-                            if wasConnected, let host = self.activeHost, self.isNetworkAvailable, !self.isConnecting {
-                                Task { @MainActor [weak self] in
-                                    await self?.connect(
-                                        to: host,
-                                        preferLAN: self?.isOnWiFi ?? false,
-                                        preserveSessionState: true,
-                                        force: true
-                                    )
-                                }
-                            }
-                        } else {
-                            self.connectionState = .disconnected
-                        }
+                    self.connectionState = .failed(reason)
+                    if wasConnected, let host = self.activeHost, self.isNetworkAvailable, !self.isConnecting {
+                        await self.connect(to: host, preferLAN: self.isOnWiFi, preserveSessionState: true, force: true)
                     }
                 }
-            )
-        }
+            }
+        )
+    }
+
+    private func invalidateConnection() {
+        listRevision += 1
+        polling = false
+        activeConnectTask?.cancel()
+        activeConnectTask = nil
+        let previous = client
+        client = AgentClient()
+        Task { await previous.disconnect(notify: false) }
+        activeSubscribedKey = nil
+        isLoadingSessions = false
+        isLoadingArchived = false
+        isLoadingConversation = false
+        isLoadingEarlierEntries = false
+        recentlyArchivedSession = nil
+        connectionStatusDetail = nil
     }
 
     private func startNetworkMonitor() {
@@ -134,7 +182,7 @@ final class AppStore: ObservableObject {
         pathMonitor.start(queue: pathMonitorQueue)
     }
 
-    private func handleNetworkPathChange(available: Bool, onWiFi: Bool) {
+    func handleNetworkPathChange(available: Bool, onWiFi: Bool) {
         let wasAvailable = isNetworkAvailable
         let wasWiFi = isOnWiFi
         isNetworkAvailable = available
@@ -147,8 +195,9 @@ final class AppStore: ObservableObject {
         // Left Wi-Fi (or cold-launched off Wi-Fi) while connected over LAN -> immediately switch to Center!
         if (!onWiFi && (wasWiFi || isInitial)), available {
             if case let .connected(_, route) = connectionState, route.isLAN {
-                Task { @MainActor [weak self] in
-                    await self?.connect(to: host, preferLAN: false, preserveSessionState: true, force: true)
+                Task { @MainActor [weak self, client] in
+                    guard let self, self.client === client else { return }
+                    await self.connect(to: host, preferLAN: false, preserveSessionState: true, force: true)
                 }
                 return
             }
@@ -157,8 +206,9 @@ final class AppStore: ObservableObject {
         // Network recovered (e.g. cellular came up or switched Wi-Fi) while disconnected/failed -> auto-reconnect!
         if !isInitial, available && (!wasAvailable || wasWiFi != onWiFi) {
             if case .failed = connectionState {
-                Task { @MainActor [weak self] in
-                    await self?.connect(to: host, preferLAN: onWiFi, preserveSessionState: true, force: true)
+                Task { @MainActor [weak self, client] in
+                    guard let self, self.client === client else { return }
+                    await self.connect(to: host, preferLAN: onWiFi, preserveSessionState: true, force: true)
                 }
             }
         }
@@ -229,22 +279,25 @@ final class AppStore: ObservableObject {
     }
 
     private func saveHosts() {
+        guard hostBinding == nil else { return }
         if let data = try? JSONEncoder().encode(hosts) {
             UserDefaults.standard.set(data, forKey: hostsStorageKey)
         }
     }
 
-    func addOrUpdateHost(_ host: HostProfile) {
+    @discardableResult
+    func addOrUpdateHost(_ host: HostProfile) -> HostProfile {
+        let saved: HostProfile
         if let idx = hosts.firstIndex(where: { $0.pin == host.pin && $0.mode == host.mode }) {
-            var merged = host
-            if merged.cachedLanURLs.isEmpty {
-                merged.cachedLanURLs = hosts[idx].cachedLanURLs
-            }
-            hosts[idx] = merged
+            saved = hosts[idx].updatingDetails(from: host)
+            hosts[idx] = saved
+            if activeHost?.id == saved.id { activeHost = saved }
         } else {
+            saved = host
             hosts.insert(host, at: 0)
         }
         saveHosts()
+        return saved
     }
 
     func deleteHosts(at offsets: IndexSet) {
@@ -267,16 +320,9 @@ final class AppStore: ObservableObject {
 
     // MARK: - Deep Link & Pairing
 
-    func handleIncomingURL(_ url: URL) {
-        if let invite = PairingInvite.parse(url.absoluteString) {
-            incomingInvite = invite
-        }
-    }
-
     func approveAndSave(invite: PairingInvite) async throws -> HostProfile {
         let profile = try await AgentClient.approvePairing(invite: invite)
-        addOrUpdateHost(profile)
-        return profile
+        return addOrUpdateHost(profile)
     }
 
     // MARK: - Connection Lifecycle (LAN-first with automatic Center fallback)
@@ -291,80 +337,78 @@ final class AppStore: ObservableObject {
         preserveSessionState: Bool = false,
         force: Bool = false
     ) async {
+        guard !Task.isCancelled else { return }
+        if let hostBinding {
+            guard !retired, hostBinding == host.id, let saved = catalog?.hosts.first(where: { $0.id == host.id }),
+                  saved.pin == host.pin, saved.mode == host.mode else { return }
+        }
         if isConnecting && activeHost?.id == host.id && !force {
+            await activeConnectTask?.value
             return
         }
-        // Cancel any superseded in-flight handshake immediately so its sockets close right away.
-        activeConnectTask?.cancel()
-        activeConnectTask = nil
-
-        connectGeneration += 1
-        let myGen = connectGeneration
-        isConnecting = true
+        invalidateConnection()
+        let client = self.client
+        let latestHost = hosts.first(where: { $0.id == host.id }) ?? host
+        let switchingHost = activeHost?.id != latestHost.id
+        activeHost = latestHost
+        connectionState = .connecting
+        if switchingHost || !preserveSessionState {
+            hostOverview = cachedOverviewByHost[latestHost.id]
+            sessions = cachedSessionsByHost[latestHost.id] ?? []
+            archivedSessions = []
+            workspaces = []
+            resetConversation()
+        }
+        isLoadingSessions = sessions.isEmpty
 
         let task = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.client === client else { return }
             defer {
-                if self.connectGeneration == myGen {
-                    self.isConnecting = false
+                if self.client === client {
                     self.activeConnectTask = nil
                 }
             }
 
-            // Always read the latest saved version (so newly cached LAN URLs are picked up).
-            let latestHost = self.hosts.first(where: { $0.id == host.id }) ?? host
-            let switchingHost = self.activeHost?.id != latestHost.id
-            self.activeHost = latestHost
-            self.connectionState = .connecting
-            if switchingHost || !preserveSessionState {
-                self.hostOverview = self.cachedOverviewByHost[latestHost.id]
-                self.sessions = self.cachedSessionsByHost[latestHost.id] ?? []
-                self.archivedSessions = []
-                self.recentlyArchivedSession = nil
-                self.workspaces = []
-                self.activeSession = nil
-                self.entries = []
-                self.pendingInteraction = nil
-                self.liveFocus = nil
-                self.taskSteps = []
-                self.queuedPrompts = []
-                self.streamingBuffer = ""
-                self.activeSubscribedKey = nil
-            }
-            self.isLoadingSessions = self.sessions.isEmpty
+            await self.installHandlers(on: client)
 
             let useLAN = preferLAN ?? self.isOnWiFi
             let retryDelaysNs: [UInt64] = [0, 450_000_000]
             var lastError: Error?
 
             for (attempt, delayNs) in retryDelaysNs.enumerated() {
-                guard self.connectGeneration == myGen, !Task.isCancelled else { return }
+                guard self.client === client, !Task.isCancelled else { return }
                 if delayNs > 0 {
                     self.connectionStatusDetail = "Retrying via \(latestHost.mode.subtitle) (\(attempt + 1)/\(retryDelaysNs.count))…"
                     try? await Task.sleep(nanoseconds: delayNs)
-                    guard self.connectGeneration == myGen, !Task.isCancelled else { return }
+                    guard self.client === client, !Task.isCancelled else { return }
                 } else {
                     self.connectionStatusDetail = useLAN && !latestHost.cachedLanURLs.isEmpty
                         ? "Probing LAN & \(latestHost.mode.subtitle)…"
                         : "Dialing \(latestHost.mode.subtitle)…"
                 }
                 do {
-                    let route = try await self.client.connect(to: latestHost, preferLAN: useLAN && attempt == 0)
-                    guard self.connectGeneration == myGen, !Task.isCancelled else { return }
+                    let route = try await client.connect(to: latestHost, preferLAN: useLAN && attempt == 0)
+                    guard self.client === client, !Task.isCancelled else {
+                        // A handshake can finish after its cancellation handler ran.
+                        await client.disconnect()
+                        return
+                    }
 
                     self.connectionStatusDetail = "Syncing \(route.label) session…"
                     // Pipeline ping + info + sessions + workspaces concurrently (FIFO AEAD write queue guarantees nonce order).
-                    async let pingTask = self.client.pingLatencyMs(timeoutSeconds: 6.0)
-                    async let infoTask = self.client.hostInfo()
-                    async let sessionsTask = self.client.listSessions(limit: 80, maxAgeDays: self.effectiveMaxAgeDays)
-                    async let workspacesTask = self.client.listWorkspaces()
+                    let maxAge = self.effectiveMaxAgeDays
+                    async let pingTask = client.pingLatencyMs(timeoutSeconds: 6.0)
+                    async let infoTask = client.hostInfo()
+                    async let sessionsTask = client.listSessions(limit: 80, maxAgeDays: maxAge)
+                    async let workspacesTask = client.listWorkspaces()
 
                     let latency = try await pingTask
-                    guard self.connectGeneration == myGen, !Task.isCancelled else { return }
+                    guard self.client === client, !Task.isCancelled else { return }
                     self.connectionState = .connected(latencyMs: latency, route: route)
                     self.connectionStatusDetail = nil
 
                     let overview = try? await infoTask
+                    guard self.client === client, !Task.isCancelled else { return }
                     if let overview {
                         self.hostOverview = overview
                         self.cachedOverviewByHost[latestHost.id] = overview
@@ -375,42 +419,26 @@ final class AppStore: ObservableObject {
                     if let discoveredLan = overview?.lanEndpoints, !discoveredLan.isEmpty {
                         updatedHost.cachedLanURLs = discoveredLan
                     }
+                    if let catalog = self.catalog {
+                        guard let current = catalog.hosts.first(where: { $0.id == latestHost.id }),
+                              current.pin == latestHost.pin, current.mode == latestHost.mode else { return }
+                        updatedHost.name = current.name
+                        updatedHost.user = current.user
+                        catalog.addOrUpdateHost(updatedHost)
+                    }
                     self.addOrUpdateHost(updatedHost)
-                    self.activeHost = updatedHost
 
                     let loadedSessions = try await sessionsTask
-                    guard self.connectGeneration == myGen, !Task.isCancelled else { return }
-                    self.sessions = loadedSessions
-                    self.cachedSessionsByHost[latestHost.id] = loadedSessions
-                    self.workspaces = (try? await workspacesTask) ?? []
+                    guard self.client === client, !Task.isCancelled else { return }
+                    self.recordList(loadedSessions, hostID: latestHost.id)
+                    let workspaces = (try? await workspacesTask) ?? []
+                    guard self.client === client, !Task.isCancelled else { return }
+                    self.workspaces = workspaces
+                    self.onStateChange?()
                     self.isLoadingSessions = false
 
                     // If we reconnected while viewing a conversation, seamlessly refresh & resubscribe in 1 RPC.
-                    if let current = self.activeSession {
-                        if let detail = try? await self.client.getSession(
-                            agent: current.agent,
-                            sessionId: current.id,
-                            limit: self.loadedEntryLimit,
-                            subscribe: true
-                        ) {
-                            self.activeSession = detail.session
-                            self.entries = detail.entries
-                            let more = detail.hasMore ?? (detail.entries.count >= self.loadedEntryLimit)
-                            self.hasReachedHistoryStart = !more || self.loadedEntryLimit >= 2000
-                            self.cachedEntriesBySession[self.modelKey(for: current)] = detail.entries
-                            self.applyQueuedPrompts(detail.queuedPrompts)
-                            self.pendingInteraction = detail.pendingInteraction
-                            self.liveFocus = detail.liveFocus
-                            self.taskSteps = detail.taskSteps
-                            self.conversationError = nil
-                            if !detail.subscribed {
-                                try? await self.client.subscribe(agent: current.agent, sessionId: current.id)
-                            }
-                        } else {
-                            try? await self.client.subscribe(agent: current.agent, sessionId: current.id)
-                        }
-                        self.activeSubscribedKey = (current.agent, current.id)
-                    }
+                    await self.resumeConversation(on: client)
                     return
                 } catch {
                     if Task.isCancelled { return }
@@ -427,7 +455,7 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            guard self.connectGeneration == myGen, !Task.isCancelled else { return }
+            guard self.client === client, !Task.isCancelled else { return }
             self.isLoadingSessions = false
             self.connectionStatusDetail = nil
             self.connectionState = .failed(self.friendlyConnectionError(lastError, host: latestHost))
@@ -451,6 +479,7 @@ final class AppStore: ObservableObject {
     /// Probes an active socket after foregrounding or automatically reconnects if dropped.
     func reconnectIfNeeded() async {
         guard let host = activeHost, !isConnecting else { return }
+        let client = self.client
         if case let .connected(_, route) = connectionState {
             // If we were on LAN but are no longer on Wi-Fi, skip probing the dead LAN socket!
             if route.isLAN && !isOnWiFi {
@@ -459,53 +488,30 @@ final class AppStore: ObservableObject {
             }
             do {
                 let latency = try await client.pingLatencyMs(timeoutSeconds: 3.0)
+                guard self.client === client, !Task.isCancelled else { return }
                 connectionState = .connected(latencyMs: latency, route: route)
                 // Always silently catch up sessions and the open conversation on foreground return!
                 await refreshSessionsSilently()
-                if let current = activeSession {
-                    if let detail = try? await client.getSession(
-                        agent: current.agent,
-                        sessionId: current.id,
-                        limit: loadedEntryLimit,
-                        subscribe: true
-                    ), activeSession?.id == current.id, activeSession?.agent == current.agent {
-                        activeSession = detail.session
-                        entries = detail.entries
-                        cachedEntriesBySession[modelKey(for: current)] = detail.entries
-                        applyQueuedPrompts(detail.queuedPrompts)
-                        pendingInteraction = detail.pendingInteraction
-                        liveFocus = detail.liveFocus
-                        taskSteps = detail.taskSteps
-                        updateSessionInList(activeSession ?? detail.session)
-                    }
-                }
+                await resumeConversation(on: client)
                 return
             } catch {
                 // Socket went stale while backgrounded or after network switch; fall through to reconnect cleanly.
             }
         }
+        guard self.client === client, !Task.isCancelled else { return }
         await connect(to: host, preferLAN: isOnWiFi, preserveSessionState: true, force: true)
     }
 
     func disconnect() {
-        activeConnectTask?.cancel()
-        activeConnectTask = nil
-        connectGeneration += 1
-        isConnecting = false
-        connectionStatusDetail = nil
-        activeSubscribedKey = nil
-        activeSession = nil
-        entries = []
-        pendingInteraction = nil
-        liveFocus = nil
-        taskSteps = []
-        queuedPrompts = []
-        streamingBuffer = ""
+        invalidateConnection()
+        lastListSync = nil
         connectionState = .disconnected
+        activeHost = nil
         hostOverview = nil
-        Task {
-            await client.disconnect(notify: false)
-        }
+        workspaces = []
+        sessions = []
+        archivedSessions = []
+        resetConversation()
     }
 
     func refreshSessions(agent: AgentKind? = nil) async {
@@ -519,9 +525,13 @@ final class AppStore: ObservableObject {
             await connect(to: host, preferLAN: false, preserveSessionState: true, force: true)
             return
         }
-        let currentRoute = connectionState.activeRoute ?? .center(activeHost?.mode.subtitle ?? "")
+        guard let currentRoute = connectionState.activeRoute else { return }
+        let client = self.client
+        let maxAge = effectiveMaxAgeDays
+        listRevision += 1
+        let revision = listRevision
         isLoadingSessions = true
-        defer { isLoadingSessions = false }
+        defer { if self.client === client { isLoadingSessions = false } }
         do {
             async let pingTask = client.pingLatencyMs(timeoutSeconds: 3.5)
             async let infoTask = client.hostInfo(refresh: false)
@@ -529,17 +539,18 @@ final class AppStore: ObservableObject {
                 agent: agent,
                 limit: 80,
                 includeArchived: false,
-                maxAgeDays: effectiveMaxAgeDays
+                maxAgeDays: maxAge
             )
             let (latency, info, list) = try await (pingTask, infoTask, listTask)
+            guard self.client === client, revision == listRevision, !Task.isCancelled else { return }
             connectionState = .connected(latencyMs: latency, route: currentRoute)
             hostOverview = info
-            sessions = list
             if let hid = activeHost?.id {
                 cachedOverviewByHost[hid] = info
-                cachedSessionsByHost[hid] = list
+                recordList(list, hostID: hid)
             }
         } catch {
+            guard self.client === client, !Task.isCancelled else { return }
             if let host = activeHost {
                 await connect(to: host, preferLAN: isOnWiFi, preserveSessionState: true, force: true)
             } else {
@@ -551,37 +562,52 @@ final class AppStore: ObservableObject {
     /// Lightweight background poll for SessionListView while any session is `.running`,
     /// so completed sessions immediately clear their Running badge and stop ticking.
     func refreshSessionsSilently() async {
-        guard connectionState.isConnected, !isLoadingSessions else { return }
-        if let list = try? await client.listSessions(
-            limit: 80,
-            includeArchived: false,
-            maxAgeDays: effectiveMaxAgeDays
-        ) {
-            sessions = list
-            if let hid = activeHost?.id {
-                cachedSessionsByHost[hid] = list
-            }
+        guard !isLoadingSessions, !polling, !isConnecting else { return }
+        let current = client
+        polling = true
+        defer { if current === client { polling = false } }
+        await updateSessionList(archived: false) { client in
+            try await client.listSessions(limit: 80, maxAgeDays: effectiveMaxAgeDays)
         }
     }
 
     func loadArchivedSessions() async {
-        guard connectionState.isConnected else { return }
-        isLoadingArchived = true
-        defer { isLoadingArchived = false }
+        await updateSessionList(archived: true) { client in
+            try await client.listSessions(limit: 160, includeArchived: true, maxAgeDays: 0)
+        }
+    }
+
+    func updateSessionList(archived: Bool, fetch: (AgentClient) async throws -> [AgentSession]) async {
+        guard connectionState.isConnected, let hostID = activeHost?.id else { return }
+        let client = self.client
+        if !archived { listRevision += 1 }
+        let revision = listRevision
+        func stillCurrent() -> Bool {
+            self.client === client && activeHost?.id == hostID && (archived || revision == listRevision)
+        }
+        if archived { isLoadingArchived = true }
+        defer { if archived, stillCurrent() { isLoadingArchived = false } }
         do {
-            let list = try await client.listSessions(
-                limit: 160,
-                includeArchived: true,
-                maxAgeDays: 0
-            )
-            archivedSessions = list.filter(\.archived)
+            let list = try await fetch(client)
+            guard stillCurrent(), !Task.isCancelled else { return }
+            if archived {
+                archivedSessions = list.filter(\.archived)
+            } else {
+                recordList(list, hostID: hostID)
+            }
         } catch {
+            guard stillCurrent(), !Task.isCancelled else { return }
+            if !archived {
+                if isMonitored { connectionState = .failed(error.localizedDescription) }
+                return
+            }
             alertMessage = "Failed to load archived sessions: \(error.localizedDescription)"
         }
     }
 
     @discardableResult
     func setSessionArchived(_ session: AgentSession, archived: Bool) async -> Bool {
+        let client = self.client
         var updated = session
         updated.archived = archived
 
@@ -619,6 +645,7 @@ final class AppStore: ObservableObject {
                 sessionId: session.id,
                 archived: archived
             )
+            guard self.client === client else { return false }
             if let hid = activeHost?.id {
                 cachedSessionsByHost[hid] = sessions
             }
@@ -627,13 +654,15 @@ final class AppStore: ObservableObject {
                 let capturedId = session.id
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 6_500_000_000)
-                    if self?.recentlyArchivedSession?.id == capturedId {
-                        self?.recentlyArchivedSession = nil
+                    if let self, self.client === client, self.recentlyArchivedSession?.id == capturedId,
+                       self.recentlyArchivedSession?.agent == session.agent {
+                        self.recentlyArchivedSession = nil
                     }
                 }
             }
             return true
         } catch {
+            guard self.client === client else { return false }
             // Revert optimistic state on failure.
             if archived {
                 archivedSessions.removeAll { $0.id == session.id && $0.agent == session.agent }
@@ -704,7 +733,9 @@ final class AppStore: ObservableObject {
         if let cached = RemoteMediaCache.shared.image(hostScope: hostScope, path: path, variant: variant) {
             return cached
         }
+        let client = self.client
         let res = try await client.readFile(path: path, thumbnailMaxPx: thumbnailMaxPx)
+        guard self.client === client else { throw CancellationError() }
         if let b64 = res.dataBase64,
            let data = Data(base64Encoded: b64),
            let img = UIImage(data: data)
@@ -717,6 +748,7 @@ final class AppStore: ObservableObject {
             preferredFilename: res.filename,
             onProgress: { _, _ in }
         )
+        guard self.client === client else { throw CancellationError() }
         let data = try Data(contentsOf: localURL)
         guard let img = UIImage(data: data) else {
             throw AgentClientError.rpcError("Unable to decode image (\(res.filename)).")
@@ -761,7 +793,9 @@ final class AppStore: ObservableObject {
 
         // First chunk establishes `totalSize` and handles small files in a single RTT.
         try Task.checkCancellation()
-        let firstChunk = try await client.readFileChunk(path: path, offset: 0, length: chunkSize)
+        let rpcClient = client
+        let firstChunk = try await rpcClient.readFileChunk(path: path, offset: 0, length: chunkSize)
+        guard client === rpcClient else { throw CancellationError() }
         if !firstChunk.dataBase64.isEmpty {
             guard let decoded = Data(base64Encoded: firstChunk.dataBase64) else {
                 throw AgentClientError.rpcError("Corrupt base64 chunk while downloading \(firstChunk.filename)")
@@ -785,7 +819,6 @@ final class AppStore: ObservableObject {
                 }
             }
 
-            let rpcClient = self.client
             func enqueueMore() {
                 while inFlight.count < maxInFlight && nextRequestOffset < totalSize {
                     let reqOffset = nextRequestOffset
@@ -802,6 +835,7 @@ final class AppStore: ObservableObject {
                 try Task.checkCancellation()
                 let headTask = inFlight.removeFirst()
                 let chunk = try await headTask.value
+                guard client === rpcClient else { throw CancellationError() }
                 if !chunk.dataBase64.isEmpty {
                     guard let decoded = Data(base64Encoded: chunk.dataBase64) else {
                         throw AgentClientError.rpcError("Corrupt base64 chunk while downloading \(chunk.filename)")
@@ -904,7 +938,7 @@ final class AppStore: ObservableObject {
     }
 
     func modelKey(for session: AgentSession) -> String {
-        "\(session.agent.rawValue):\(session.id)"
+        "\(activeHost?.id.uuidString ?? "offline"):\(session.agent.rawValue):\(session.id)"
     }
 
     func effectiveModel(for session: AgentSession) -> String? {
@@ -933,12 +967,75 @@ final class AppStore: ObservableObject {
 
     // MARK: - Conversation Control
 
-    func openSession(_ session: AgentSession) async {
-        await unsubscribeActive()
+    private func isViewing(_ session: AgentSession, on client: AgentClient) -> Bool {
+        self.client === client && activeSession?.agent == session.agent && activeSession?.id == session.id
+    }
 
-        let cacheKey = modelKey(for: session)
+    private func applyDetail(_ detail: SessionDetail) {
+        activeSession = detail.session
+        entries = detail.entries
+        cachedEntriesBySession[modelKey(for: detail.session)] = detail.entries
+        applyQueuedPrompts(detail.queuedPrompts)
+        pendingInteraction = detail.pendingInteraction
+        liveFocus = detail.liveFocus
+        taskSteps = detail.taskSteps
+        conversationError = nil
+        let more = detail.hasMore ?? (detail.entries.count >= loadedEntryLimit)
+        hasReachedHistoryStart = !more || loadedEntryLimit >= 2000
+        updateSessionInList(activeSession ?? detail.session)
+    }
+
+    private func resumeConversation(on client: AgentClient) async {
+        guard self.client === client, let session = activeSession, !Task.isCancelled else { return }
+        let detail = try? await client.getSession(
+            agent: session.agent, sessionId: session.id, limit: loadedEntryLimit, subscribe: true
+        )
+        guard isViewing(session, on: client) else { return }
+        if let detail { applyDetail(detail) }
+        if detail?.subscribed != true {
+            try? await client.subscribe(agent: session.agent, sessionId: session.id)
+            guard isViewing(session, on: client) else { return }
+        }
+        activeSubscribedKey = (session.agent, session.id)
+    }
+
+    func inspectTask(_ key: HostTaskID) async throws -> SessionDetail {
+        guard canAccess(key) else { throw TaskReviewError.offline }
+        let client = self.client
+        let detail = try await client.getSession(agent: key.agent, sessionId: key.sessionID, limit: 150)
+        guard client === self.client, canAccess(key), key.matches(detail.session),
+              !detail.session.archived, !Task.isCancelled else { throw TaskReviewError.stale }
+        return detail
+    }
+
+    private func canAccess(_ key: HostTaskID) -> Bool {
+        guard !retired, connectionState.isConnected, hostBinding == key.hostID,
+              let host = activeHost, host.id == key.hostID else { return false }
+        return catalog?.hosts.contains { $0.id == host.id && $0.mode == host.mode && $0.pin == host.pin } == true
+    }
+
+    private var repliesInFlight = Set<HostTaskID>()
+
+    func answerTask(_ key: HostTaskID, detail: SessionDetail, reply: String) async throws -> SessionRunResult {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, canAccess(key), key.matches(detail.session), detail.allowsTaskReply,
+              repliesInFlight.insert(key).inserted else { throw TaskReviewError.stale }
+        defer { repliesInFlight.remove(key) }
+        let client = self.client
+        // The server rechecks the exact request token at dispatch. Never retry a write on reconnect.
+        let result = try await client.reply(to: detail, prompt: text)
+        guard client === self.client, canAccess(key), result.sessionId == key.sessionID else {
+            throw TaskReviewError.uncertain
+        }
+        if isViewing(detail.session, on: client) { await refreshActiveSession() }
+        await refreshSessionsSilently()
+        return result
+    }
+
+    func openSession(_ session: AgentSession) async {
+        let client = self.client
         activeSession = session
-        entries = cachedEntriesBySession[cacheKey] ?? []
+        entries = cachedEntriesBySession[modelKey(for: session)] ?? []
         pendingInteraction = nil
         liveFocus = session.liveFocus
         taskSteps = []
@@ -950,6 +1047,8 @@ final class AppStore: ObservableObject {
         conversationError = nil
         isLoadingConversation = entries.isEmpty
 
+        await unsubscribeActive()
+        guard isViewing(session, on: client) else { return }
         do {
             let detail = try await client.getSession(
                 agent: session.agent,
@@ -957,21 +1056,16 @@ final class AppStore: ObservableObject {
                 limit: loadedEntryLimit,
                 subscribe: true
             )
-            activeSession = detail.session
-            entries = detail.entries
-            let more = detail.hasMore ?? (detail.entries.count >= loadedEntryLimit)
-            hasReachedHistoryStart = !more
-            cachedEntriesBySession[cacheKey] = detail.entries
-            applyQueuedPrompts(detail.queuedPrompts)
-            pendingInteraction = detail.pendingInteraction
-            liveFocus = detail.liveFocus
-            taskSteps = detail.taskSteps
+            guard isViewing(session, on: client) else { return }
+            applyDetail(detail)
             if !detail.subscribed {
                 try? await client.subscribe(agent: session.agent, sessionId: session.id)
+                guard isViewing(session, on: client) else { return }
             }
             activeSubscribedKey = (session.agent, session.id)
             isLoadingConversation = false
         } catch {
+            guard isViewing(session, on: client) else { return }
             isLoadingConversation = false
             conversationError = error.localizedDescription
         }
@@ -980,13 +1074,14 @@ final class AppStore: ObservableObject {
     /// Expands the loaded transcript window backwards (150 -> 400 -> 1000 -> 2000) without losing scroll position.
     func loadEarlierEntries() async {
         guard let session = activeSession, !isLoadingEarlierEntries, !hasReachedHistoryStart else { return }
+        let client = self.client
         let nextLimit: Int = {
             if loadedEntryLimit < 400 { return 400 }
             if loadedEntryLimit < 1000 { return 1000 }
             return 2000
         }()
         isLoadingEarlierEntries = true
-        defer { isLoadingEarlierEntries = false }
+        defer { if isViewing(session, on: client) { isLoadingEarlierEntries = false } }
 
         let oldCount = entries.count
         do {
@@ -996,27 +1091,23 @@ final class AppStore: ObservableObject {
                 limit: nextLimit
             )
             // Guard against switching sessions while the request was in flight.
-            guard activeSession?.id == session.id, activeSession?.agent == session.agent else { return }
+            guard isViewing(session, on: client) else { return }
             loadedEntryLimit = nextLimit
-            activeSession = detail.session
-            entries = detail.entries
-            cachedEntriesBySession[modelKey(for: session)] = detail.entries
-            applyQueuedPrompts(detail.queuedPrompts)
-            pendingInteraction = detail.pendingInteraction
-            liveFocus = detail.liveFocus
-            taskSteps = detail.taskSteps
-            let more = detail.hasMore ?? (detail.entries.count >= nextLimit)
-            if !more || detail.entries.count <= oldCount || nextLimit >= 2000 {
-                hasReachedHistoryStart = true
-            }
+            applyDetail(detail)
+            if detail.entries.count <= oldCount { hasReachedHistoryStart = true }
             Haptics.selection()
         } catch {
+            guard isViewing(session, on: client) else { return }
             conversationError = error.localizedDescription
         }
     }
 
     func closeActiveSession() async {
+        resetConversation()
         await unsubscribeActive()
+    }
+
+    private func resetConversation() {
         activeSession = nil
         entries = []
         pendingInteraction = nil
@@ -1024,6 +1115,7 @@ final class AppStore: ObservableObject {
         taskSteps = []
         queuedPrompts = []
         loadedEntryLimit = 150
+        isLoadingConversation = false
         isLoadingEarlierEntries = false
         hasReachedHistoryStart = false
         streamingBuffer = ""
@@ -1039,6 +1131,7 @@ final class AppStore: ObservableObject {
     /// Lightweight in-place refresh of the active conversation without tearing down subscription or flashing loaders.
     func refreshActiveSession() async {
         guard let session = activeSession else { return }
+        let client = self.client
         do {
             let detail = try await client.getSession(
                 agent: session.agent,
@@ -1046,18 +1139,11 @@ final class AppStore: ObservableObject {
                 limit: loadedEntryLimit,
                 subscribe: false
             )
-            guard activeSession?.id == session.id, activeSession?.agent == session.agent else { return }
-            activeSession = detail.session
-            entries = detail.entries
-            cachedEntriesBySession[modelKey(for: session)] = detail.entries
-            applyQueuedPrompts(detail.queuedPrompts)
-            pendingInteraction = detail.pendingInteraction
-            liveFocus = detail.liveFocus
-            taskSteps = detail.taskSteps
-            conversationError = nil
-            updateSessionInList(detail.session)
+            guard isViewing(session, on: client) else { return }
+            applyDetail(detail)
             Haptics.selection()
         } catch {
+            guard isViewing(session, on: client) else { return }
             conversationError = error.localizedDescription
         }
     }
@@ -1070,6 +1156,7 @@ final class AppStore: ObservableObject {
     ) async {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || !attachments.isEmpty), var session = activeSession else { return }
+        let client = self.client
         conversationError = nil
         let isWaitingDesktop = session.status == .waitingInput && pendingInteraction?.requiresDesktop == true
         let originalStatus = session.status
@@ -1142,6 +1229,7 @@ final class AppStore: ObservableObject {
                 queueIfBusy: queueIfBusy,
                 attachments: payloads
             )
+            guard isViewing(session, on: client) else { return }
             if res.queued {
                 entries.removeAll { $0.id == optimisticId }
                 queuedPrompts.removeAll { $0.id == optimisticQueueId }
@@ -1212,6 +1300,7 @@ final class AppStore: ObservableObject {
                 applyQueuedPrompts(queuedPrompts)
             }
         } catch {
+            guard isViewing(session, on: client) else { return }
             entries.removeAll { $0.id == optimisticId }
             queuedPrompts.removeAll { $0.id == optimisticQueueId }
             if var latest = activeSession, latest.id == session.id, latest.agent == session.agent {
@@ -1228,6 +1317,7 @@ final class AppStore: ObservableObject {
 
     func removeQueuedPrompt(_ item: QueuedPrompt) async {
         guard var session = activeSession else { return }
+        let client = self.client
         queuedPrompts.removeAll { $0.id == item.id }
         session.queuedCount = queuedPrompts.count
         activeSession = session
@@ -1238,17 +1328,20 @@ final class AppStore: ObservableObject {
                 sessionId: session.id,
                 queueId: item.id
             )
+            guard isViewing(session, on: client) else { return }
             queuedPrompts = updated
             session.queuedCount = updated.count
             activeSession = session
             updateSessionInList(session)
         } catch {
+            guard isViewing(session, on: client) else { return }
             conversationError = error.localizedDescription
         }
     }
 
     func clearQueuedPrompts() async {
         guard var session = activeSession else { return }
+        let client = self.client
         queuedPrompts = []
         session.queuedCount = 0
         activeSession = session
@@ -1256,12 +1349,14 @@ final class AppStore: ObservableObject {
         do {
             try await client.clearQueue(agent: session.agent, sessionId: session.id)
         } catch {
+            guard isViewing(session, on: client) else { return }
             conversationError = error.localizedDescription
         }
     }
 
     func sendQueuedPromptNow(_ item: QueuedPrompt) async {
         guard var session = activeSession else { return }
+        let client = self.client
         queuedPrompts.removeAll { $0.id == item.id }
         session.queuedCount = queuedPrompts.count
         activeSession = session
@@ -1272,8 +1367,10 @@ final class AppStore: ObservableObject {
                 sessionId: session.id,
                 queueId: item.id
             )
+            guard isViewing(session, on: client) else { return }
             Haptics.impact(.medium)
         } catch {
+            guard isViewing(session, on: client) else { return }
             conversationError = error.localizedDescription
         }
     }
@@ -1285,6 +1382,7 @@ final class AppStore: ObservableObject {
         model: String? = nil,
         attachments: [PendingAttachment] = []
     ) async throws -> AgentSession {
+        let client = self.client
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let payloads = attachments.map { $0.toPayload() }
         let displayText: String = {
@@ -1299,6 +1397,7 @@ final class AppStore: ObservableObject {
             model: model,
             attachments: payloads
         )
+        guard self.client === client else { throw CancellationError() }
         let titleBase = trimmed.isEmpty ? (attachments.first?.filename ?? "File Task") : trimmed
         let placeholder = AgentSession(
             id: res.sessionId,
@@ -1345,8 +1444,10 @@ final class AppStore: ObservableObject {
 
     func cancelRun(for target: AgentSession) async {
         var session = target
+        let client = self.client
         do {
             try await client.cancelRun(agent: session.agent, sessionId: session.id)
+            guard self.client === client else { return }
             session.status = .idle
             if activeSession?.id == session.id && activeSession?.agent == session.agent {
                 activeSession = session
@@ -1357,6 +1458,7 @@ final class AppStore: ObservableObject {
             updateSessionInList(session)
             Haptics.notify(.success)
         } catch {
+            guard self.client === client else { return }
             Haptics.notify(.error)
             if activeSession?.id == session.id && activeSession?.agent == session.agent {
                 conversationError = error.localizedDescription
@@ -1491,9 +1593,10 @@ final class AppStore: ObservableObject {
                 let targetAgent = current.agent
                 let targetId = current.id
                 let limit = loadedEntryLimit
-                Task { @MainActor [weak self] in
-                    guard let self,
-                          let detail = try? await self.client.getSession(agent: targetAgent, sessionId: targetId, limit: limit),
+                Task { @MainActor [weak self, client] in
+                    guard let self, self.client === client,
+                          let detail = try? await client.getSession(agent: targetAgent, sessionId: targetId, limit: limit),
+                          self.client === client,
                           self.activeSession?.id == targetId,
                           self.activeSession?.agent == targetAgent
                     else { return }

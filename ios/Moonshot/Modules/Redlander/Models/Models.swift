@@ -82,6 +82,17 @@ struct HostProfile: Identifiable, Codable, Hashable {
         let stripped = pin.replacingOccurrences(of: "SHA256:", with: "")
         return String(stripped.prefix(14)) + "…"
     }
+
+    /// A fresh invite for the same pinned endpoint updates its display details
+    /// without losing the existing local identity, preferences or last use.
+    func updatingDetails(from newer: HostProfile) -> HostProfile {
+        var result = self
+        result.name = newer.name
+        result.user = newer.user
+        result.lastConnectedAt = newer.lastConnectedAt ?? lastConnectedAt
+        if !newer.cachedLanURLs.isEmpty { result.cachedLanURLs = newer.cachedLanURLs }
+        return result
+    }
 }
 
 struct PairingInvite: Identifiable, Equatable {
@@ -117,12 +128,30 @@ struct PairingInvite: Identifiable, Equatable {
         }
     }
 
+    static func validFingerprint(_ text: String) -> Bool {
+        guard text.hasPrefix("SHA256:") else { return false }
+        let digest = String(text.dropFirst(7)) + "="
+        guard let bytes = Data(base64Encoded: digest), bytes.count == 32 else { return false }
+        return bytes.base64EncodedString() == digest
+    }
+
+    static func validLANEndpoint(_ text: String) -> Bool {
+        guard let parts = URLComponents(string: text),
+              ["ws", "wss"].contains(parts.scheme?.lowercased() ?? ""),
+              let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              (1...65535).contains(parts.port ?? 443) else { return false }
+        return parts.url != nil
+    }
+
     static func parse(_ raw: String) -> PairingInvite? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
+        guard trimmed.utf8.count <= 8192, let url = URL(string: trimmed),
               url.scheme?.lowercased() == "redlander",
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.queryItems
+              components.user == nil, components.password == nil, components.port == nil,
+              components.fragment == nil, components.path.isEmpty || components.path == "/",
+              let items = components.queryItems, Set(items.map(\.name)).count == items.count
         else {
             return nil
         }
@@ -133,7 +162,7 @@ struct PairingInvite: Identifiable, Equatable {
 
         guard let code = param("code"), !code.isEmpty,
               let name = param("name"), !name.isEmpty,
-              let pin = param("pin"), pin.hasPrefix("SHA256:")
+              let pin = param("pin"), validFingerprint(pin)
         else {
             return nil
         }
@@ -141,8 +170,12 @@ struct PairingInvite: Identifiable, Equatable {
 
         switch url.host?.lowercased() {
         case "pair":
-            guard let host = param("host"), !host.isEmpty else { return nil }
-            let port = Int(param("port") ?? "443") ?? 443
+            guard let host = param("host"), !host.isEmpty,
+                  let port = Int(param("port") ?? "443"), (1...65535).contains(port),
+                  let endpoint = URLComponents(string: "wss://\(host):\(port)"),
+                  endpoint.host == host, endpoint.port == port, endpoint.user == nil,
+                  endpoint.path.isEmpty, endpoint.query == nil, endpoint.fragment == nil
+            else { return nil }
             let insecure = (param("insecure") == "1" || param("insecure") == "true")
             return PairingInvite(
                 kind: .center(host: host, port: port, insecureWS: insecure),
@@ -152,7 +185,7 @@ struct PairingInvite: Identifiable, Equatable {
                 pin: pin
             )
         case "lan":
-            guard let wsURL = param("url"), !wsURL.isEmpty else { return nil }
+            guard let wsURL = param("url"), validLANEndpoint(wsURL) else { return nil }
             return PairingInvite(
                 kind: .lan(wsBaseURL: wsURL),
                 code: code,
@@ -803,6 +836,7 @@ struct TaskStep: Codable, Identifiable, Hashable {
 }
 
 struct SessionDetail: Codable, Hashable {
+    var replyToken: String?
     var session: AgentSession
     var entries: [TranscriptEntry]
     var queuedPrompts: [QueuedPrompt]
@@ -813,6 +847,7 @@ struct SessionDetail: Codable, Hashable {
     var taskSteps: [TaskStep]
 
     enum CodingKeys: String, CodingKey {
+        case replyToken = "reply_token"
         case session, entries
         case queuedPrompts = "queued_prompts"
         case subscribed
@@ -824,6 +859,7 @@ struct SessionDetail: Codable, Hashable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        replyToken = try c.decodeIfPresent(String.self, forKey: .replyToken)
         session = try c.decode(AgentSession.self, forKey: .session)
         entries = try c.decode([TranscriptEntry].self, forKey: .entries)
         queuedPrompts = try c.decodeIfPresent([QueuedPrompt].self, forKey: .queuedPrompts) ?? []

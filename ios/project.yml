@@ -6,6 +6,8 @@ options:
 settings:
   base:
     MOONSHOT_APP_BUNDLE_ID: dev.moonshot.mobile
+    # The Rust simulator library below is built for Apple Silicon.
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 targets:
   Moonshot:
     type: application
@@ -27,8 +29,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOONSHOT_APP_BUNDLE_ID)
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 3
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: 4
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_OBJC_BRIDGING_HEADER: Moonshot/Bridging/Moonshot-Bridging-Header.h
@@ -59,8 +61,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: MoonshotStatusWidget/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Moonshot Status
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: 3
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: 4
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -83,6 +85,18 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "5.0"
         SWIFT_OBJC_BRIDGING_HEADER: Moonshot/Bridging/Moonshot-Bridging-Header.h
+  MoonshotUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MoonshotUITests
+    dependencies:
+      - target: Moonshot
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(MOONSHOT_APP_BUNDLE_ID).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
 schemes:
   Moonshot:
     build:
@@ -91,4 +105,5 @@ schemes:
     test:
       targets:
         - MoonshotTests
+        - MoonshotUITests
       parallelizable: false

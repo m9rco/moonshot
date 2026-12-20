@@ -1,41 +1,50 @@
 import SwiftUI
 
-/// Unified root shell hosting all color-coded Landers under Moonshot (流浪计划).
 struct MoonshotShellView: View {
   @ObservedObject var router: MoonshotRouter
   @ObservedObject var redlander: AppStore
-  @ObservedObject var bluelanderEnrollment: EnrollmentStatus
-  @ObservedObject var bluelanderLinks: ClientImportLinks
-  @ObservedObject var bluelanderActivity: WorkspaceActivity
+  @ObservedObject var center: TaskCenter
+  @ObservedObject private var alerts = TaskAlerts.shared
+  let bluelanderEnrollment: EnrollmentStatus
+  let bluelanderLinks: ClientImportLinks
+  let bluelanderActivity: WorkspaceActivity
+  @StateObject private var profiles = ProfileStore()
 
   var body: some View {
     TabView(selection: $router.selectedTab) {
-      HostListView()
-        .environmentObject(redlander)
-        .tabItem {
-          Label(MoonshotTab.redlander.title, systemImage: MoonshotTab.redlander.iconName)
-        }
-        .tag(MoonshotTab.redlander)
+      WorkbenchView(router: router, profiles: profiles, links: bluelanderLinks)
+        .moonshotTab(.hub)
+
+      TaskCenterView(router: router)
+        .moonshotTab(.tasks)
+        .badge(center.history.unread)
+
+      HostListView(router: router)
+        .moonshotTab(.redlander)
 
       Workspace(
         enrollment: bluelanderEnrollment,
         clientLinks: bluelanderLinks,
-        activity: bluelanderActivity
+        activity: bluelanderActivity,
+        store: profiles,
+        path: $router.terminalPath
       )
-      .tabItem {
-        Label(MoonshotTab.bluelander.title, systemImage: MoonshotTab.bluelander.iconName)
+      .moonshotTab(.bluelander)
+    }
+    .environmentObject(redlander)
+    .environmentObject(center)
+    .onChange(of: redlander.hosts, initial: true) { _, _ in center.synchronize(with: redlander) }
+    .onChange(of: [redlander.isNetworkAvailable, redlander.isOnWiFi], initial: true) { _, _ in
+      center.network(available: redlander.isNetworkAvailable, wifi: redlander.isOnWiFi)
+    }
+    .onChange(of: alerts.wantsTaskCenter, initial: true) { _, requested in
+      if requested {
+        router.selectedTab = .tasks
+        alerts.wantsTaskCenter = false
       }
-      .tag(MoonshotTab.bluelander)
-
-      MoonshotIdentityHubView(
-        router: router,
-        bluelanderLinks: bluelanderLinks
-      )
-      .environmentObject(redlander)
-      .tabItem {
-        Label(MoonshotTab.hub.title, systemImage: MoonshotTab.hub.iconName)
-      }
-      .tag(MoonshotTab.hub)
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+      profiles.importBootstrapIfPresent()
     }
     .tint(router.selectedTab.accentColor)
     .alert(
@@ -47,5 +56,11 @@ struct MoonshotShellView: View {
     ) {
       Button("好") {}
     }
+  }
+}
+
+private extension View {
+  func moonshotTab(_ tab: MoonshotTab) -> some View {
+    tabItem { Label(tab.title, systemImage: tab.iconName) }.tag(tab)
   }
 }

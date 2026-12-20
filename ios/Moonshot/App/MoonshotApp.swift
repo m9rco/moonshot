@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
@@ -7,6 +8,7 @@ final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
     _ app: UIApplication,
     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    UNUserNotificationCenter.current().delegate = TaskAlerts.shared
     NativeWebSocketBridge.register()
     if #available(iOS 16.1, *) { TerminalIsland.clearPreviousLaunch() }
     // Export only the public SSH key (never the private seed) so paired Macs can inspect it via devicectl.
@@ -38,9 +40,15 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private let router = MoonshotRouter()
   private let redlander = AppStore()
+  private let center = TaskCenter()
   private let bluelanderActivity = WorkspaceActivity()
   private let bluelanderEnrollment = EnrollmentStatus()
   private let bluelanderLinks = ClientImportLinks()
+
+  func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+                   completionHandler: @escaping (Bool) -> Void) {
+    completionHandler(router.openShortcut(shortcutItem.type))
+  }
 
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
     for context in contexts {
@@ -51,13 +59,13 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   func sceneDidBecomeActive(_ scene: UIScene) {
     bluelanderActivity.isActive = true
     redlander.refreshDeviceIdentityAndBootstrap()
-    Task { @MainActor in
-      await redlander.reconnectIfNeeded()
-    }
+    center.synchronize(with: redlander)
+    center.foreground(true)
   }
 
   func sceneWillResignActive(_ scene: UIScene) {
     bluelanderActivity.isActive = false
+    center.foreground(false)
   }
 
   func sceneWillEnterForeground(_ scene: UIScene) {
@@ -74,6 +82,13 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
     options connectionOptions: UIScene.ConnectionOptions
   ) {
     guard let windowScene = scene as? UIWindowScene else { return }
+    if let response = connectionOptions.notificationResponse {
+      TaskAlerts.shared.receive(category: response.notification.request.content.categoryIdentifier,
+                                action: response.actionIdentifier)
+    }
+    if let shortcut = connectionOptions.shortcutItem {
+      router.openShortcut(shortcut.type)
+    }
     for context in connectionOptions.urlContexts {
       router.route(context.url, redlander: redlander, bluelanderLinks: bluelanderLinks)
     }
@@ -81,6 +96,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
     let shell = MoonshotShellView(
       router: router,
       redlander: redlander,
+      center: center,
       bluelanderEnrollment: bluelanderEnrollment,
       bluelanderLinks: bluelanderLinks,
       bluelanderActivity: bluelanderActivity

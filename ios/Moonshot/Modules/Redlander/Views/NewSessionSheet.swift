@@ -36,9 +36,9 @@ struct NewSessionSheet: View {
     }
 
     private let starterTemplates: [(title: String, icon: String, text: String)] = [
-        ("Review Changes", "doc.text.magnifyingglass", "Inspect git status and recent changes, summarize risks and next steps."),
-        ("Run Tests", "checkmark.seal.fill", "Run the project's test suite and fix any failing tests."),
-        ("Explore Repo", "map.fill", "Summarize the architecture and key modules of this repository."),
+        ("审阅变更", "doc.text.magnifyingglass", "检查 Git 状态和近期变更，列出风险与下一步建议。先不要修改文件。"),
+        ("运行测试", "checkmark.seal.fill", "运行项目测试，定位失败原因并修复失败项。"),
+        ("了解项目", "map.fill", "概括代码仓库的架构、关键模块及其职责。"),
     ]
 
     private var modelsForAgent: [AgentModelOption] {
@@ -59,11 +59,14 @@ struct NewSessionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Select Agent") {
+                if let host = store.activeHost {
+                    LabeledContent("目标主机", value: host.name)
+                }
+                Section("选择 AI 助手") {
                     HStack(spacing: 10) {
                         ForEach(AgentKind.allCases) { kind in
                             let info = store.runtimeInfo(for: kind)
-                            let ready = info?.controllable ?? true
+                            let ready = info?.controllable == true
                             let isSelected = selectedAgent == kind
                             Button {
                                 Haptics.selection()
@@ -89,7 +92,7 @@ struct NewSessionSheet: View {
                                     Text(kind.shortBadge)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(isSelected ? kind.tint : .primary)
-                                    Text(ready ? "Ready" : "Read-only")
+                                    Text(info == nil ? "状态未知" : (ready ? "可用" : "只读"))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -126,30 +129,30 @@ struct NewSessionSheet: View {
                     }
                 }
 
-                Section("Model") {
-                    if !modelsForAgent.isEmpty {
-                        Picker("Model", selection: $selectedModel) {
-                            Text("Agent Default (\(selectedRuntime?.defaultModel ?? "Auto"))")
-                                .tag("")
-                            ForEach(modelsForAgent) { m in
-                                HStack {
-                                    Text(m.displayName)
-                                    if let ctx = m.shortContextBadge {
-                                        Text("· \(ctx)")
-                                    }
+                Section("任务内容") {
+                    TextField("要让 \(store.activeHost?.name ?? "主机") 做什么？", text: $prompt, axis: .vertical)
+                        .lineLimit(3...10)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(starterTemplates, id: \.title) { tpl in
+                                Button {
+                                    Haptics.selection()
+                                    prompt = tpl.text
+                                } label: {
+                                    Label(tpl.title, systemImage: tpl.icon)
+                                        .font(.subheadline.weight(.medium))
+                                        .padding(.horizontal, 9)
+                                        .frame(minHeight: 44)
+                                        .background(Color(.tertiarySystemFill), in: Capsule())
                                 }
-                                .tag(m.id)
+                                .buttonStyle(.borderless)
                             }
                         }
-                        .pickerStyle(.menu)
                     }
-                    TextField("Or enter custom model ID (optional)", text: $customModel)
-                        .font(.footnote.monospaced())
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
                 }
 
-                Section("Workspace Directory") {
+                Section("工作目录") {
                     TextField("/Users/you/project", text: $cwd)
                         .font(.footnote.monospaced())
                         .autocorrectionDisabled()
@@ -182,36 +185,36 @@ struct NewSessionSheet: View {
                     }
                 }
 
-                Section("Initial Prompt") {
-                    TextField("Describe the task to launch on \(store.activeHost?.name ?? "host")…", text: $prompt, axis: .vertical)
-                        .lineLimit(4...10)
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(starterTemplates, id: \.title) { tpl in
-                                Button {
-                                    Haptics.selection()
-                                    prompt = tpl.text
-                                } label: {
-                                    Label(tpl.title, systemImage: tpl.icon)
-                                        .font(.caption2.weight(.medium))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 5)
-                                        .background(Color(.tertiarySystemFill), in: Capsule())
+                Section("模型") {
+                    if !modelsForAgent.isEmpty {
+                        Picker("模型", selection: $selectedModel) {
+                            Text("默认模型 (\(selectedRuntime?.defaultModel ?? "自动"))")
+                                .tag("")
+                            ForEach(modelsForAgent) { m in
+                                HStack {
+                                    Text(m.displayName)
+                                    if let ctx = m.shortContextBadge {
+                                        Text("· \(ctx)")
+                                    }
                                 }
-                                .buttonStyle(.borderless)
+                                .tag(m.id)
                             }
                         }
+                        .pickerStyle(.menu)
                     }
+                    TextField("输入其他模型 ID（可选）", text: $customModel)
+                        .font(.footnote.monospaced())
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                 }
 
-                Section("Attachments (Optional)") {
+                Section("附件（可选）") {
                     HStack(spacing: 10) {
                         Button {
                             Haptics.selection()
                             showPhotoPicker = true
                         } label: {
-                            Label("Photos", systemImage: "photo.on.rectangle.angled")
+                            Label("照片", systemImage: "photo.on.rectangle.angled")
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
@@ -223,7 +226,7 @@ struct NewSessionSheet: View {
                             Haptics.selection()
                             showFileImporter = true
                         } label: {
-                            Label("Files", systemImage: "doc.badge.plus")
+                            Label("文件", systemImage: "doc.badge.plus")
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
@@ -240,7 +243,7 @@ struct NewSessionSheet: View {
                                     Haptics.notify(.success)
                                 }
                             } label: {
-                                Label("Paste", systemImage: "doc.on.clipboard")
+                                Label("粘贴", systemImage: "doc.on.clipboard")
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
@@ -266,11 +269,12 @@ struct NewSessionSheet: View {
                     }
                 }
             }
-            .navigationTitle("New Agent Session")
+            .interactiveDismissDisabled(isCreating)
+            .navigationTitle("新建 AI 任务")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("取消") { dismiss() }.disabled(isCreating)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -279,15 +283,15 @@ struct NewSessionSheet: View {
                         if isCreating {
                             ProgressView()
                         } else {
-                            Label("Launch \(selectedAgent.shortBadge)", systemImage: "paperplane.fill")
+                            Label("发送给 \(selectedAgent.shortBadge)", systemImage: "paperplane.fill")
                                 .fontWeight(.semibold)
                                 .foregroundStyle(selectedAgent.tint)
                         }
                     }
                     .disabled(
-                        isCreating
+                        isCreating || !store.connectionState.isConnected
                             || (prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty)
-                            || (selectedRuntime?.controllable == false)
+                            || selectedRuntime?.controllable == false
                     )
                 }
             }

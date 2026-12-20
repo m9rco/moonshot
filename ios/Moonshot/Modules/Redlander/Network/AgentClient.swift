@@ -834,6 +834,20 @@ actor AgentClient {
         return try await callDecoded(method: "session.create", params: params)
     }
 
+    // A guarded response must never fall back to session.send on an older host.
+    func reply(to detail: SessionDetail, prompt: String) async throws -> SessionRunResult {
+        guard let interaction = detail.pendingInteraction, let token = detail.replyToken else { throw TaskReviewError.stale }
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(interaction))
+        return try await callDecoded(method: "session.reply", params: [
+            "agent": detail.session.agent.rawValue,
+            "session_id": detail.session.id,
+            "expected_interaction": encoded,
+            "reply_token": token,
+            "expected_message_count": detail.session.messageCount,
+            "prompt": prompt
+        ])
+    }
+
     func sendMessage(
         agent: AgentKind,
         sessionId: String,

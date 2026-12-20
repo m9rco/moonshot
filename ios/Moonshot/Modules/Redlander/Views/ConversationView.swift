@@ -7,6 +7,7 @@ struct ConversationView: View {
     let initialSession: AgentSession
     var skipInitialFetch: Bool = false
 
+    @State private var owner = UUID()
     @State private var draft: String = ""
     @State private var pendingAttachments: [PendingAttachment] = []
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -121,11 +122,11 @@ struct ConversationView: View {
         VStack(spacing: 0) {
             agentTelemetryHeader
 
-            if !store.taskSteps.isEmpty || (session.status == .running && !(store.liveFocus ?? "").isEmpty) {
+            if !store.taskSteps.isEmpty {
                 TaskChecklistBanner(
                     steps: store.taskSteps,
                     liveFocus: store.liveFocus,
-                    isRunning: session.status == .running,
+                    isRunning: session.status == .running && store.connectionState.isConnected,
                     tint: session.agent.tint
                 )
             }
@@ -205,7 +206,7 @@ struct ConversationView: View {
             ToolbarItem(placement: .principal) {
                 Menu {
                     if !switchableSessions.isEmpty {
-                        Section("Switch Active / Recent Session") {
+                        Section("切换会话") {
                             ForEach(switchableSessions) { target in
                                 Button {
                                     Haptics.selection()
@@ -234,7 +235,7 @@ struct ConversationView: View {
                             newSessionCwd = session.cwd
                             showNewSessionSheet = true
                         } label: {
-                            Label("New Session in Workspace", systemImage: "plus.bubble")
+                            Label("在当前目录新建会话", systemImage: "plus.bubble")
                         }
                     }
                 } label: {
@@ -259,7 +260,7 @@ struct ConversationView: View {
                 } label: {
                     Image(systemName: "doc.text.magnifyingglass")
                 }
-                .accessibilityLabel("Review Diffs, Artifacts & Files")
+                .accessibilityLabel("查看变更、产物和文件")
 
                 Menu {
                     Button {
@@ -269,7 +270,7 @@ struct ConversationView: View {
                         }
                     } label: {
                         Label(
-                            showAllToolDetails ? "Compact Tool Steps" : "Expand All Tool Steps",
+                            showAllToolDetails ? "折叠工具步骤" : "展开工具步骤",
                             systemImage: showAllToolDetails ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
                         )
                     }
@@ -277,7 +278,7 @@ struct ConversationView: View {
                         Haptics.impact(.light)
                         showInspectorSheet = true
                     } label: {
-                        Label("Models, Context & Quota", systemImage: "slider.horizontal.3")
+                        Label("模型、上下文与额度", systemImage: "slider.horizontal.3")
                     }
                     Button {
                         Haptics.impact(.light)
@@ -407,6 +408,7 @@ struct ConversationView: View {
             Text(attachmentError ?? "")
         }
         .task {
+            store.conversationOwner = owner
             didInitialScroll = false
             if !skipInitialFetch {
                 await store.openSession(initialSession)
@@ -419,7 +421,11 @@ struct ConversationView: View {
             }
         }
         .onDisappear {
-            Task { await store.closeActiveSession() }
+            Task {
+                guard store.conversationOwner == owner else { return }
+                store.conversationOwner = nil
+                await store.closeActiveSession()
+            }
         }
     }
 
@@ -437,6 +443,12 @@ struct ConversationView: View {
     private var agentTelemetryHeader: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
+                if let host = store.activeHost {
+                    Label(host.name, systemImage: "desktopcomputer")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .privacySensitive()
+                }
                 Label(session.agent.shortBadge, systemImage: session.agent.iconName)
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 8)
@@ -673,24 +685,15 @@ struct ConversationView: View {
 
     // MARK: - Transcript Scroll Area
 
-    private var liveWorkingLabel: String {
-        if let focus = store.liveFocus, !focus.isEmpty {
-            return focus
-        }
-        if let last = store.entries.last,
-           last.kind == .toolCall || last.kind == .toolResult || last.kind == .fileChange || last.kind == .thinking
-        {
-            let tool = last.toolName ?? (last.kind == .thinking ? "Thinking" : "Working")
-            let detail = last.text
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if detail.isEmpty || detail.hasPrefix("![") {
-                return "\(session.agent.displayName) · \(tool)…"
-            }
-            let short = detail.count > 44 ? String(detail.prefix(44)) + "…" : detail
-            return "\(tool): \(short)"
-        }
-        return "\(session.agent.displayName) is thinking…"
+    private var currentStage: RunStage {
+        RunStage(session: session, connected: store.connectionState.isConnected,
+                 focus: store.liveFocus, steps: store.taskSteps, last: store.entries.last,
+                 streaming: !store.streamingBuffer.isEmpty)
+    }
+
+    private var turnStart: Date? {
+        guard let start = store.entries.last(where: { $0.kind == .user })?.timestampMs, start > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(start) / 1000)
     }
 
     private var transcriptScrollArea: some View {
@@ -701,7 +704,7 @@ struct ConversationView: View {
                         if store.isLoadingConversation && store.entries.isEmpty {
                             VStack(spacing: 12) {
                                 ProgressView()
-                                Text("Loading transcript…")
+                                RunLabel(title: "正在读取会话")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -811,27 +814,14 @@ struct ConversationView: View {
                         }
 
                         if !store.streamingBuffer.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: session.agent.iconName)
-                                        .font(.caption2)
-                                        .foregroundStyle(session.agent.tint)
-                                    Text("\(session.agent.displayName) · Streaming")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                }
-                                RichMessageView(text: store.streamingBuffer)
-                            }
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                            .id("streaming-tail")
-                        } else if session.status == .running {
-                            TypingIndicatorView(
-                                tint: session.agent.tint,
-                                label: liveWorkingLabel
-                            )
-                            .id("typing-tail")
+                            RichMessageView(text: store.streamingBuffer)
+                                .padding(.horizontal, 4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("streaming-tail")
+                        }
+                        if session.status == .running && store.connectionState.isConnected {
+                            RunStatusLine(stage: currentStage, since: turnStart)
+                                .id("typing-tail")
                         }
 
                         if !store.queuedPrompts.isEmpty {
@@ -971,9 +961,9 @@ struct ConversationView: View {
                 .foregroundStyle(session.agent.tint)
                 .padding(14)
                 .background(session.agent.tint.opacity(0.12), in: Circle())
-            Text("Ready to control \(session.agent.displayName)")
+            Text("\(session.agent.displayName) 会话")
                 .font(.subheadline.weight(.semibold))
-            Text("Switch models, inspect context & quota, or send a prompt from the Agent Control Dock below.")
+            Text("可以在下方切换模型、查看额度或发送任务。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1008,7 +998,7 @@ struct ConversationView: View {
                     // 1. Live Model Switcher Menu
                     Menu {
                         if availableModels.isEmpty {
-                            Text("Default model active")
+                            Text("使用默认模型")
                         } else {
                             ForEach(availableModels) { m in
                                 Button {
@@ -1028,13 +1018,13 @@ struct ConversationView: View {
                         Button {
                             showInspectorSheet = true
                         } label: {
-                            Label("Models & Quota Details…", systemImage: "slider.horizontal.3")
+                            Label("模型和额度详情", systemImage: "slider.horizontal.3")
                         }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "cpu")
                                 .font(.caption2)
-                            Text(activeModel ?? "Default")
+                            Text(activeModel ?? "默认模型")
                                 .font(.caption.weight(.semibold).monospaced())
                                 .lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down")
@@ -1055,9 +1045,9 @@ struct ConversationView: View {
                                 store.setEffortOverride(nil, for: session)
                             } label: {
                                 if activeEffort == nil {
-                                    Label("Default Effort", systemImage: "checkmark")
+                                    Label("默认推理强度", systemImage: "checkmark")
                                 } else {
-                                    Text("Default Effort")
+                                    Text("默认推理强度")
                                 }
                             }
                             ForEach(["low", "medium", "high", "xhigh"], id: \.self) { level in
@@ -1077,7 +1067,7 @@ struct ConversationView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "brain")
                                     .font(.caption2)
-                                Text(activeEffort?.uppercased() ?? "Effort")
+                                Text(activeEffort?.uppercased() ?? "推理强度")
                                     .font(.caption2.weight(.semibold))
                                     .lineLimit(1)
                             }
@@ -1152,25 +1142,25 @@ struct ConversationView: View {
                             Haptics.selection()
                             draft = "Continue"
                         } label: {
-                            Label("Continue", systemImage: "play.fill")
+                            Label("继续", systemImage: "play.fill")
                         }
                         Button {
                             Haptics.selection()
                             draft = "/compact"
                         } label: {
-                            Label("Compact Context (/compact)", systemImage: "arrow.down.right.and.arrow.up.left")
+                            Label("压缩上下文 (/compact)", systemImage: "arrow.down.right.and.arrow.up.left")
                         }
                         Button {
                             Haptics.selection()
                             draft = "Summarize current progress and next steps"
                         } label: {
-                            Label("Summarize Progress", systemImage: "text.justify.left")
+                            Label("总结进度", systemImage: "text.justify.left")
                         }
                         Button {
                             Haptics.selection()
                             draft = "Run tests and verify all checks pass"
                         } label: {
-                            Label("Run Tests & Verify", systemImage: "checkmark.seal.fill")
+                            Label("测试并验证", systemImage: "checkmark.seal.fill")
                         }
                         Divider()
                         Button {
@@ -1179,10 +1169,10 @@ struct ConversationView: View {
                             newSessionCwd = session.cwd
                             showNewSessionSheet = true
                         } label: {
-                            Label("New Session in Workspace", systemImage: "plus.bubble.fill")
+                            Label("在当前目录新建会话", systemImage: "plus.bubble.fill")
                         }
                     } label: {
-                        Label("Actions", systemImage: "bolt.circle.fill")
+                        Label("操作", systemImage: "bolt.circle.fill")
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5.5)
@@ -1197,7 +1187,7 @@ struct ConversationView: View {
                         newSessionCwd = session.cwd
                         showNewSessionSheet = true
                     } label: {
-                        Label("New", systemImage: "plus.bubble")
+                        Label("新建", systemImage: "plus.bubble")
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 5.5)
@@ -1217,13 +1207,13 @@ struct ConversationView: View {
                         Haptics.selection()
                         showPhotoPicker = true
                     } label: {
-                        Label("Photos & Videos", systemImage: "photo.on.rectangle.angled")
+                        Label("照片与视频", systemImage: "photo.on.rectangle.angled")
                     }
                     Button {
                         Haptics.selection()
                         showFileImporter = true
                     } label: {
-                        Label("Choose Files…", systemImage: "doc.badge.plus")
+                        Label("选择文件…", systemImage: "doc.badge.plus")
                     }
                     if UIPasteboard.general.hasImages {
                         Button {
@@ -1235,7 +1225,7 @@ struct ConversationView: View {
                                 }
                             }
                         } label: {
-                            Label("Paste Clipboard Image", systemImage: "doc.on.clipboard")
+                            Label("粘贴剪贴板图片", systemImage: "doc.on.clipboard")
                         }
                     }
                 } label: {
@@ -1260,12 +1250,12 @@ struct ConversationView: View {
                         }
                     }
                 }
-                .accessibilityLabel("Attach Files or Photos")
+                .accessibilityLabel("添加文件或照片")
 
                 TextField(
                     isWaitingDesktop
-                        ? "Queue message (waiting desktop approval)…"
-                        : (isRunning ? "Send follow-up to \(session.agent.shortBadge)…" : "Message \(session.agent.displayName)…"),
+                        ? "加入队列，等待桌面确认…"
+                        : (isRunning ? "给 \(session.agent.shortBadge) 补充说明…" : "发给 \(session.agent.displayName)…"),
                     text: $draft,
                     axis: .vertical
                 )
@@ -1296,7 +1286,7 @@ struct ConversationView: View {
                             .frame(width: hasPayload ? 32 : 36, height: hasPayload ? 32 : 36)
                             .background(.red, in: Circle())
                     }
-                    .accessibilityLabel("Stop Run")
+                    .accessibilityLabel("停止运行")
 
                     if hasPayload {
                         Button {
@@ -1315,7 +1305,7 @@ struct ConversationView: View {
                                 .frame(width: 38, height: 38)
                                 .background(session.agent.tint.gradient, in: Circle())
                         }
-                        .accessibilityLabel("Send Follow-up")
+                        .accessibilityLabel("发送补充说明")
                         .transition(.scale.combined(with: .opacity))
                     }
                 } else {
@@ -1426,12 +1416,12 @@ private struct InlineQueuedBubbleView: View {
                             UIPasteboard.general.string = item.prompt
                             Haptics.notify(.success)
                         } label: {
-                            Label("Copy", systemImage: "doc.on.doc")
+                            Label("复制", systemImage: "doc.on.doc")
                         }
                         Button {
                             onSelectText(item.prompt)
                         } label: {
-                            Label("Select Text", systemImage: "text.cursor")
+                            Label("选择文本", systemImage: "text.cursor")
                         }
                         if item.canSendNow {
                             Button {
@@ -1457,7 +1447,7 @@ private struct InlineQueuedBubbleView: View {
                     }
                     if isLocalSending {
                         ProgressView().scaleEffect(0.55)
-                        Text("Sending…")
+                        RunLabel(title: "正在发送")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     } else {
@@ -1516,8 +1506,8 @@ private struct ToolStepGroupView: View {
 
     private var summaryTitle: String {
         let toolNames = entries.compactMap { e -> String? in
-            if e.kind == .thinking { return "Thinking" }
-            if e.kind == .fileChange { return "FileChange" }
+            if e.kind == .thinking { return "思考" }
+            if e.kind == .fileChange { return "文件变更" }
             return e.toolName
         }
         // Prioritize recent & high-signal tools (MCP servers, Subagents, ImageView, FileChange)
@@ -1528,7 +1518,7 @@ private struct ToolStepGroupView: View {
         }
         let preview = unique.prefix(3).joined(separator: ", ")
         let suffix = unique.count > 3 ? " +\(unique.count - 3)" : ""
-        return preview.isEmpty ? "\(entries.count) steps" : "\(entries.count) steps · \(preview)\(suffix)"
+        return preview.isEmpty ? "\(entries.count) 个步骤" : "\(entries.count) 个步骤 · \(preview)\(suffix)"
     }
 
     private var recentLiveSteps: [TranscriptEntry] {
@@ -1569,7 +1559,7 @@ private struct ToolStepGroupView: View {
                             .foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(isActiveTail ? "Live · \(summaryTitle)" : summaryTitle)
+                        RunLabel(title: summaryTitle, moving: isActiveTail)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isActiveTail ? .primary : .secondary)
                             .lineLimit(1)
@@ -1612,7 +1602,7 @@ private struct ToolStepGroupView: View {
 
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack(spacing: 5) {
-                                    Text(step.toolName ?? (step.kind == .thinking ? "Reasoning" : "Step"))
+                                    Text(step.toolName ?? (step.kind == .thinking ? "思考" : "执行步骤"))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(isNewest ? .primary : .secondary)
                                         .lineLimit(1)
@@ -1744,22 +1734,22 @@ private struct EntryBubbleView: View {
             HStack {
                 Spacer(minLength: 42)
                 VStack(alignment: .trailing, spacing: 4) {
-                    RichMessageView(text: entry.text, isUserBubble: true)
+                    RichMessageView(text: entry.text)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(agent.tint.gradient, in: userBubbleShape)
+                        .background(Color(uiColor: .label).opacity(0.075), in: userBubbleShape)
                         .contextMenu {
                             Button {
                                 UIPasteboard.general.string = entry.text
                                 Haptics.notify(.success)
                             } label: {
-                                Label("Copy", systemImage: "doc.on.doc")
+                                Label("复制", systemImage: "doc.on.doc")
                             }
                             if let onSelectText {
                                 Button {
                                     onSelectText(entry.text)
                                 } label: {
-                                    Label("Select Text", systemImage: "text.cursor")
+                                    Label("选择文本", systemImage: "text.cursor")
                                 }
                             }
                         }
@@ -1834,7 +1824,7 @@ private struct EntryBubbleView: View {
                             withAnimation { copied = false }
                         }
                     } label: {
-                        Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                        Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
                             .font(.caption2)
                             .foregroundStyle(copied ? .green : .secondary)
                     }
@@ -1843,14 +1833,9 @@ private struct EntryBubbleView: View {
                 .padding(.horizontal, 4)
 
                 RichMessageView(text: entry.text)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 11)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16)
-                            .stroke(Color.primary.opacity(0.05), lineWidth: 1)
-                    )
 
                 if let interaction = entry.interaction {
                     AgentInteractionCardView(
@@ -1886,7 +1871,7 @@ private struct EntryBubbleView: View {
                     Image(systemName: "brain.head.profile")
                         .font(.caption)
                         .foregroundStyle(.purple)
-                    Text("Reasoning")
+                    Text("思考过程")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -2175,7 +2160,7 @@ private struct AgentInteractionCardView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                 if interaction.pending {
-                    Text("Action Needed")
+                    Text("待处理")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)
@@ -2530,7 +2515,7 @@ private struct TaskChecklistBanner: View {
         if let f = liveFocus, !f.isEmpty { return f }
         if let active = steps.first(where: \.isInProgress) { return active.title }
         if let next = steps.first(where: { !$0.isDone && !$0.isSkipped }) { return next.title }
-        return steps.last?.title ?? "Completed"
+        return steps.last?.title ?? "已完成"
     }
 
     var body: some View {
@@ -2562,7 +2547,7 @@ private struct TaskChecklistBanner: View {
                             .background((doneCount == steps.count ? Color.green : tint).opacity(0.14), in: Capsule())
                     }
 
-                    Text(activeTitle)
+                    RunLabel(title: activeTitle, moving: isRunning)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)

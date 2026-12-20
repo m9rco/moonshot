@@ -353,7 +353,7 @@ struct WebMediaViewerSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if case let .webURL(url) = media.source {
+                if case .webURL = media.source {
                     if media.kind == .video {
                         if let player {
                             VideoPlayer(player: player)

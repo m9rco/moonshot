@@ -11,8 +11,8 @@ struct WorkspaceExplorerSheet: View {
 
     enum ExplorerTab: String, CaseIterable, Identifiable {
         case git = "Git"
-        case session = "Artifacts"
-        case files = "Files"
+        case session = "会话产物"
+        case files = "文件"
         var id: String { rawValue }
     }
 
@@ -83,7 +83,7 @@ struct WorkspaceExplorerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
+                    Button("关闭") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
@@ -98,7 +98,7 @@ struct WorkspaceExplorerSheet: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
-                    .accessibilityLabel("Refresh")
+                    .accessibilityLabel("刷新")
                 }
             }
             .sheet(item: $activeDiffRequest) { req in
@@ -145,7 +145,7 @@ struct WorkspaceExplorerSheet: View {
 
     private var workspaceTitle: String {
         let norm = initialCwd.replacingOccurrences(of: "\\", with: "/")
-        return norm.split(separator: "/").last.map(String.init) ?? "Review & Files"
+        return norm.split(separator: "/").last.map(String.init) ?? "变更和文件"
     }
 
     // MARK: - Session Artifacts, Diffs & Media Tab
@@ -212,14 +212,14 @@ struct WorkspaceExplorerSheet: View {
         List {
             if extractedSessionMedia.isEmpty && extractedFileChanges.isEmpty && extractedArtifactFiles.isEmpty {
                 ContentUnavailableView(
-                    "No Session Artifacts Yet",
+                    "暂无会话产物",
                     systemImage: "sparkles.rectangle.stack",
-                    description: Text("Images, videos, modified files, HTML galleries, and Markdown plans from this conversation automatically collect here.")
+                    description: Text("在这里查看会话中的图片、视频、改动文件和文档。")
                 )
                 .listRowBackground(Color.clear)
             } else {
                 if !extractedSessionMedia.isEmpty {
-                    Section("Media & Screenshots (\(extractedSessionMedia.count))") {
+                    Section("图片和视频 (\(extractedSessionMedia.count))") {
                         LazyVGrid(
                             columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
                             spacing: 10
@@ -233,7 +233,7 @@ struct WorkspaceExplorerSheet: View {
                 }
 
                 if !extractedFileChanges.isEmpty {
-                    Section("File Edits in Session (\(extractedFileChanges.count))") {
+                    Section("会话内的文件改动 (\(extractedFileChanges.count))") {
                         ForEach(extractedFileChanges) { fc in
                             Button {
                                 Haptics.selection()
@@ -272,7 +272,7 @@ struct WorkspaceExplorerSheet: View {
                 }
 
                 if !extractedArtifactFiles.isEmpty {
-                    Section("Documents & Files (\(extractedArtifactFiles.count))") {
+                    Section("文档和文件 (\(extractedArtifactFiles.count))") {
                         ForEach(extractedArtifactFiles) { file in
                             Button {
                                 Haptics.selection()
@@ -316,25 +316,25 @@ struct WorkspaceExplorerSheet: View {
         if isLoadingGit && gitStatus == nil {
             VStack(spacing: 12) {
                 ProgressView()
-                Text("Inspecting Git workspace…")
+                Text("正在读取 Git 工作区…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let err = gitError, gitStatus == nil {
             ContentUnavailableView {
-                Label("Git Status Failed", systemImage: "exclamationmark.triangle")
+                Label("无法读取 Git 状态", systemImage: "exclamationmark.triangle")
             } description: {
                 Text(err)
             } actions: {
-                Button("Retry") {
+                Button("重试") {
                     Task { await loadGitStatus() }
                 }
                 .buttonStyle(.borderedProminent)
             }
         } else if let status = gitStatus, !status.isRepo {
             ContentUnavailableView {
-                Label("Not a Git Repository", systemImage: "arrow.triangle.branch")
+                Label("当前目录没有 Git 仓库", systemImage: "arrow.triangle.branch")
             } description: {
                 Text(initialCwd)
                     .font(.caption.monospaced())
@@ -342,7 +342,7 @@ struct WorkspaceExplorerSheet: View {
                 Button {
                     selectedTab = .files
                 } label: {
-                    Label("Browse Files", systemImage: "folder.fill")
+                    Label("浏览文件", systemImage: "folder.fill")
                 }
                 .buttonStyle(.borderedProminent)
             }
@@ -401,8 +401,8 @@ struct WorkspaceExplorerSheet: View {
                                 Button {
                                     Haptics.impact(.light)
                                     activeDiffRequest = GitDiffRequest(
-                                        title: "All Changes",
-                                        subtitle: "\(status.files.count) modified file(s)",
+                                        title: "全部变更",
+                                        subtitle: "\(status.files.count) 个文件有改动",
                                         cwd: status.root,
                                         path: nil,
                                         staged: false,
@@ -413,7 +413,7 @@ struct WorkspaceExplorerSheet: View {
                                     HStack(spacing: 4) {
                                         Image(systemName: "doc.text.magnifyingglass")
                                             .font(.caption2.weight(.semibold))
-                                        Text("All Diff (\(status.files.count))")
+                                        Text("全部变更 (\(status.files.count))")
                                             .font(.caption.weight(.semibold))
                                             .lineLimit(1)
                                     }
@@ -426,8 +426,8 @@ struct WorkspaceExplorerSheet: View {
                                     Button {
                                         Haptics.impact(.light)
                                         activeDiffRequest = GitDiffRequest(
-                                            title: "Staged Changes",
-                                            subtitle: "\(stagedCount) staged file(s)",
+                                            title: "已暂存的变更",
+                                            subtitle: "\(stagedCount) 个文件已暂存",
                                             cwd: status.root,
                                             path: nil,
                                             staged: true,
@@ -438,7 +438,7 @@ struct WorkspaceExplorerSheet: View {
                                         HStack(spacing: 4) {
                                             Image(systemName: "checkmark.circle")
                                                 .font(.caption2.weight(.semibold))
-                                            Text("Staged (\(stagedCount))")
+                                            Text("已暂存 (\(stagedCount))")
                                                 .font(.caption.weight(.semibold))
                                                 .lineLimit(1)
                                         }
@@ -459,7 +459,7 @@ struct WorkspaceExplorerSheet: View {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundStyle(.green)
-                            Text("Working tree clean")
+                            Text("工作区没有改动")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -506,11 +506,11 @@ struct WorkspaceExplorerSheet: View {
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(.blue)
                                     } else if change.staged {
-                                        Text("staged")
+                                        Text("已暂存")
                                             .font(.caption2.weight(.medium))
                                             .foregroundStyle(.green)
                                     } else if change.untracked {
-                                        Text("new")
+                                        Text("新增")
                                             .font(.caption2.weight(.medium))
                                             .foregroundStyle(.green)
                                     }
@@ -524,10 +524,10 @@ struct WorkspaceExplorerSheet: View {
                         }
                     }
                 } header: {
-                    Text("Changes (\(status.files.count))")
+                    Text("变更 (\(status.files.count))")
                 }
 
-                // Recent Commits
+                // 最近提交
                 if !status.recentCommits.isEmpty {
                     Section {
                         ForEach(status.recentCommits) { commit in
@@ -576,7 +576,7 @@ struct WorkspaceExplorerSheet: View {
                             .buttonStyle(.plain)
                         }
                     } header: {
-                        Text("Recent Commits")
+                        Text("最近提交")
                     }
                 }
             }
@@ -600,7 +600,7 @@ struct WorkspaceExplorerSheet: View {
                         fileFilter = ""
                         Task { await loadDirectory(currentDir) }
                     } label: {
-                        Label("Back", systemImage: "chevron.left")
+                        Label("返回", systemImage: "chevron.left")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
@@ -617,7 +617,7 @@ struct WorkspaceExplorerSheet: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-                    .accessibilityLabel("Parent Directory")
+                    .accessibilityLabel("上级目录")
                 }
 
                 Text(dirResult?.path ?? currentDir)
@@ -651,7 +651,7 @@ struct WorkspaceExplorerSheet: View {
                 Image(systemName: "magnifyingglass")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                TextField("Filter files in folder…", text: $fileFilter)
+                TextField("在目录中筛选文件…", text: $fileFilter)
                     .font(.subheadline)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -677,25 +677,25 @@ struct WorkspaceExplorerSheet: View {
             if isLoadingDir && dirResult == nil {
                 VStack(spacing: 12) {
                     ProgressView()
-                    Text("Loading directory…")
+                    Text("正在读取目录…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let err = dirError, dirResult == nil {
                 ContentUnavailableView {
-                    Label("Unable to List Folder", systemImage: "folder.badge.questionmark")
+                    Label("无法读取目录", systemImage: "folder.badge.questionmark")
                 } description: {
                     Text(err)
                 } actions: {
-                    Button("Retry") {
+                    Button("重试") {
                         Task { await loadDirectory(currentDir) }
                     }
                     .buttonStyle(.borderedProminent)
                 }
             } else if filteredEntries.isEmpty {
                 ContentUnavailableView(
-                    fileFilter.isEmpty ? "Empty Folder" : "No Matching Files",
+                    fileFilter.isEmpty ? "目录为空" : "没有匹配的文件",
                     systemImage: fileFilter.isEmpty ? "folder" : "magnifyingglass"
                 )
             } else {
@@ -860,7 +860,7 @@ private struct GitDiffViewerSheet: View {
                 if isLoading && diffResult == nil {
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("Loading diff…")
+                        Text("正在读取变更…")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -868,7 +868,7 @@ private struct GitDiffViewerSheet: View {
                 } else if let err = errorMessage {
                     ContentUnavailableView("Unable to Load Diff", systemImage: "exclamationmark.triangle", description: Text(err))
                 } else if diffLines.isEmpty {
-                    ContentUnavailableView("No Diff Output", systemImage: "checkmark.circle", description: Text("This file has no textual diff changes."))
+                    ContentUnavailableView("没有可显示的变更", systemImage: "checkmark.circle", description: Text("这个文件没有文本差异。"))
                 } else {
                     VStack(spacing: 0) {
                         diffStatsBar
@@ -881,7 +881,7 @@ private struct GitDiffViewerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
+                    Button("完成") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if let fullPath = request.fullFilePath {
@@ -891,7 +891,7 @@ private struct GitDiffViewerSheet: View {
                         } label: {
                             Image(systemName: "doc.text.magnifyingglass")
                         }
-                        .accessibilityLabel("Open Full File")
+                        .accessibilityLabel("打开完整文件")
                     }
 
                     Button {
@@ -900,7 +900,7 @@ private struct GitDiffViewerSheet: View {
                     } label: {
                         Image(systemName: wrapLines ? "arrow.right.to.line" : "text.alignleft")
                     }
-                    .accessibilityLabel("Toggle Line Wrap")
+                    .accessibilityLabel("切换自动换行")
 
                     if let diff = diffResult?.diff, !diff.isEmpty {
                         Button {
@@ -914,7 +914,7 @@ private struct GitDiffViewerSheet: View {
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                 .foregroundStyle(copied ? .green : .accentColor)
                         }
-                        .accessibilityLabel("Copy Diff")
+                        .accessibilityLabel("复制变更")
                     }
                 }
             }
@@ -964,7 +964,7 @@ private struct GitDiffViewerSheet: View {
                     .background(Color.red.opacity(0.14), in: Capsule())
             }
             if diffResult?.truncated == true {
-                Text("truncated")
+                Text("已截断")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.orange)
             }

@@ -1,0 +1,50 @@
+# 本机三主机联调
+
+在 macOS 仓库根目录执行以下命令。需要 Python 3.9 或更高版本。请使用独立的未配对 iOS 模拟器，连接时只确认本次生成的三个测试身份。
+
+```sh
+cargo build --locked -p redlander-agent
+QA=$(mktemp -d /tmp/moonshot-lab-XXXXXX)
+echo "$QA"
+python3 scripts/moonshot-multihost.py "$QA"
+```
+
+脚本在前台运行。另开终端，将 `QA` 设为上面输出的目录。看到 `ready` 文件后，选择自动化或手动测试，在 10 分钟内完成配对。配对链接仅能使用一次，切换测试方式需重启测试环境。
+
+## 自动化测试
+
+先按[构建说明](../docs/workbench.md)生成 Xcode 工程并编译模拟器使用的 Rust 库。将 `SIMULATOR_ID` 设为未配对的独立模拟器标识，在仓库根目录运行[三主机界面测试](../ios/MoonshotUITests/MultiHostTests.swift)。
+
+```sh
+test -f "$QA/ready" && TEST_RUNNER_MOONSHOT_QA_DIR="$QA" \
+  xcodebuild -project ios/Moonshot.xcodeproj -scheme Moonshot \
+  -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+  -parallel-testing-enabled NO -only-testing:MoonshotUITests/MultiHostTests test
+```
+
+测试自动配对三台主机、选择同步范围、核对来源并触发模拟回复、任务完成、失败和断线。测试结束后，回到脚本所在的终端按 Ctrl+C 停止服务。请勿公开带配对信息的测试日志。
+
+## 手动测试
+
+在工作台粘贴 `home.invite`、`office.invite`、`server.invite` 中的链接，逐台确认配对。在「任务中心」→「选择主机」打开全部三台主机的同步。可用 `pbcopy < "$QA/home.invite"` 复制第一条链接。链接包含配对码，请勿打印或分享，手动测试后清空剪贴板。
+
+每个主机都运行本仓库的 `redlander-agent serve-lan`，只监听 `127.0.0.1` 的临时端口，使用独立的 HOME、身份和合成会话。Codex 在临时目录中由测试脚本模拟，只为已有会话写入固定应答，其他模型 CLI 已被禁用。主机进程仍有本机用户的文件权限，请只测试这些临时项目。这里不验证公网连接、真实模型执行或系统后台推送。
+
+|主机|进行中 · Codex shared|空闲结果 · Codex result|额外会话|
+|---|---|---|---|
+|家里 · home|检查家庭备份|整理相册|AGV desktop「查看备份报告」等待电脑端确认|
+|办公室 · office|审阅合并请求|生成周报|Codex plan「确认上线计划」可在手机回复|
+|服务器 · server|排查服务延迟|汇总访问日志|Codex failed「检查部署健康」显示失败|
+
+依次打开三个 `shared`，核对正文开头分别为「家里已检查」「办公室已检查」「服务器已检查」。在办公室回复计划后，只有对应会话出现「办公室已收到手机回复。」，目录中只有 `office.replied` 这一份回复回执。未发送的建议或本地草稿不应产生回执。
+
+以下示例每次只执行一条。在对应回执出现后刷新任务中心，确认其他主机保持原样。建议在启动后 10 分钟内完成，之后测试记录可能因长时间无更新显示空闲。
+
+|命令|回执|预期|
+|---|---|---|
+|`touch "$QA/home.finish"`|`home.finished`|家里的 shared 转为空闲，结果为「家里已完成检查，测试结果已保存。」|
+|`touch "$QA/server.fail"`|`server.failed`|服务器的 shared 转为失败，观察异常提醒|
+|`touch "$QA/server.stop"`|`server.stopped`|服务器离线，其他两台可用|
+|`touch "$QA/stop"`|前台进程退出|关闭所有测试服务，并清理身份、日志、数据库和邀请文件|
+
+也可在前台按 Ctrl+C 停止。退出后仅留控制文件和空回执。需要重测时，创建新的空目录并从测试模拟器移除旧测试配置。

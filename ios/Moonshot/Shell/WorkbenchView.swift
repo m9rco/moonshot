@@ -1,0 +1,362 @@
+import SwiftUI
+
+struct WorkbenchView: View {
+  @EnvironmentObject private var catalog: AppStore
+  @EnvironmentObject private var center: TaskCenter
+  private var store: AppStore { center.focusedStore ?? catalog }
+  @ObservedObject var router: MoonshotRouter
+  @ObservedObject var profiles: ProfileStore
+  let links: ClientImportLinks
+  @AppStorage("moonshot.pins.v1") private var pins = ""
+  @State private var sheet: Panel?
+
+  private enum Panel: String, Identifiable {
+    case identity, compose, git, files
+    var id: String { rawValue }
+  }
+
+  private var connected: HostProfile? {
+    guard store.connectionState.isConnected, let current = store.activeHost,
+          catalog.hosts.contains(where: { $0.id == current.id }) else { return nil }
+    return current
+  }
+
+  var body: some View {
+    let board = Workbench(hosts: catalog.hosts, clients: profiles.clients, pins: pins)
+    NavigationStack {
+      List {
+        if let host = connected {
+          activeHost(host)
+        } else if let target = board.targets.first {
+          resume(target)
+        } else {
+          onboarding
+        }
+
+        if !catalog.hosts.isEmpty {
+          Section {
+            Button { router.selectedTab = .tasks } label: {
+              HStack(spacing: 14) {
+                moduleIcon(.tasks)
+                VStack(alignment: .leading, spacing: 4) {
+                  Text("多主机任务中心").font(.headline)
+                  Text(taskSummary).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+              }
+              .padding(.vertical, 4)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("workbench.tasks")
+          }
+        }
+
+        if !board.targets.isEmpty {
+          Section("我的主机") {
+            ForEach(board.targets) { target in
+              targetRow(target, board: board)
+            }
+          }
+        }
+      }
+      .listStyle(.insetGrouped)
+      .listSectionSpacing(14)
+      .navigationTitle("Moonshot")
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button { sheet = .identity } label: {
+            Label("设备与身份", systemImage: "person.crop.circle")
+          }
+          .accessibilityIdentifier("workbench.identity")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu {
+            Button(action: paste) { Label("粘贴配对或配置链接", systemImage: "doc.on.clipboard") }
+            Button(action: router.addHost) { Label("添加 AI 主机", systemImage: "bubble.left.and.bubble.right") }
+            Button(action: addTerminal) { Label("添加终端主机", systemImage: "terminal") }
+          } label: {
+            Label("添加主机", systemImage: "plus")
+          }
+          .accessibilityIdentifier("workbench.add")
+        }
+      }
+      .sheet(item: $sheet) { panel in
+        switch panel {
+        case .identity: MoonshotIdentityHubView()
+        case .compose:
+          if let host = store.activeHost {
+            NewSessionSheet { created in
+              guard host.id == connected?.id else { return }
+              router.open(host, session: created)
+            }
+            .environmentObject(store)
+          }
+        case .git, .files:
+          ProjectPicker(
+            paths: Workbench.projects(workspaces: store.workspaces, sessions: store.sessions),
+            mode: panel == .git ? .git : .files
+          )
+          .environmentObject(store)
+        }
+      }
+      .refreshable {
+        if connected != nil { await store.refreshSessions() }
+      }
+      .task(id: center.active && router.selectedTab == .hub && sheet == nil ? connected?.id : nil) {
+        guard center.active, router.selectedTab == .hub, sheet == nil, let id = connected?.id else { return }
+        while !Task.isCancelled && connected?.id == id {
+          if !store.isMonitored { await store.refreshSessionsSilently() }
+          do { try await Task.sleep(for: .seconds(10)) } catch { return }
+        }
+      }
+      .onChange(of: store.activeHost?.id) { _, _ in
+        if sheet != .identity { sheet = nil }
+      }
+    }
+  }
+
+  private var taskSummary: String {
+    guard !center.selected.isEmpty else { return "选择主机，集中处理审批和异常" }
+    let rows = center.rows.filter(\.online)
+    let online = center.selected.filter { center.online($0) }.count
+    let waiting = rows.filter { $0.scope == .attention }.count
+    let failed = rows.filter { $0.scope == .failures }.count
+    return "\(online)/\(center.selected.count) 在线 · \(waiting) 待处理 · \(failed) 异常"
+  }
+
+  private var onboarding: some View {
+    Group {
+      MoonBanner(title: "连接你的电脑", detail: "在手机上接手 AI 会话和终端",
+                 label: "粘贴配对链接", icon: "doc.on.clipboard", action: paste)
+        .bannerRow()
+      Section {
+        setup(.redlander, title: "连接 AI 主机", detail: "Codex、Antigravity、CodeBuddy",
+              action: router.addHost)
+        setup(.bluelander, title: "添加终端主机", detail: "使用 SSH 连接 tmux 会话", action: addTerminal)
+      } header: {
+        Label("核对指纹后，在手机上确认配对", systemImage: "lock.shield")
+          .labelStyle(.titleAndIcon)
+      }
+      Section {
+        DisclosureGroup {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("AI 主机").font(.headline)
+            Text("在电脑上运行 redlander-agent pair --center <域名>，或用 redlander-agent serve-lan 在局域网配对。")
+            Text("终端主机").font(.headline)
+            Text("使用终端主机生成的 tmuxlink:// 配对链接。已有客户端配置也可在「终端」中导入。")
+            Text("将完整链接复制到手机，在上方粘贴。核对电脑上显示的指纹后再确认。")
+          }
+          .font(.subheadline)
+          .padding(.vertical, 8)
+        } label: {
+          Label("如何获取配对链接？", systemImage: "questionmark.circle")
+        }
+      }
+    }
+  }
+
+  private func setup(_ tab: MoonshotTab, title: String, detail: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 14) {
+        moduleIcon(tab)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(title).font(.headline)
+          Text(detail).font(.subheadline).foregroundStyle(.secondary)
+        }
+        Spacer(minLength: 0)
+        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+      }
+      .padding(.vertical, 4)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("workbench.add.\(tab.rawValue)")
+  }
+
+  private func moduleIcon(_ tab: MoonshotTab) -> some View {
+    Image(systemName: tab.iconName)
+      .font(.title3.weight(.medium))
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      .foregroundStyle(tab.accentColor)
+      .frame(width: 44, height: 44)
+      .background(tab.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
+      .accessibilityHidden(true)
+  }
+
+  private func resume(_ target: WorkbenchTarget) -> some View {
+    let item = catalog.hosts.first { $0.id == store.activeHost?.id }.map(WorkbenchTarget.ai) ?? target
+    let detail: String
+    switch store.connectionState {
+    case .connecting: detail = "正在连接 AI 主机…"
+    case .failed: detail = "AI 连接中断，打开会话重试"
+    default: detail = item.detail
+    }
+    return MoonBanner(title: item.name, detail: detail,
+                      label: item.tab == .redlander ? "打开 AI 会话" : "打开终端",
+                      icon: item.tab.iconName) { open(item) }
+      .bannerRow()
+  }
+
+  @ViewBuilder
+  private func activeHost(_ host: HostProfile) -> some View {
+    let snapshot = SessionListSnapshot(sessions: store.sessions)
+    let jobs = snapshot.attention
+    let detail = if snapshot.waitingCount > 0 {
+      "\(snapshot.waitingCount) 个会话等你回复"
+    } else if jobs.isEmpty {
+      "AI 已连接，暂无进行中的任务"
+    } else {
+      "AI 已连接，\(jobs.count) 个活跃会话"
+    }
+    MoonBanner(title: host.name, detail: detail, label: "新建任务", icon: "square.and.pencil") {
+      sheet = .compose
+    }
+    .bannerRow()
+
+    let featured = jobs.isEmpty ? snapshot.remaining : jobs
+    if !featured.isEmpty {
+      Section {
+        ForEach(featured.prefix(4), id: \.sessionListID) { session in
+          Button {
+            router.open(host, session: session)
+          } label: {
+            SessionShortcut(session: session)
+          }
+          .buttonStyle(.plain)
+        }
+        Button("全部会话") { router.open(host) }
+      } header: {
+        Text(jobs.isEmpty ? "最近会话" : "进行中的任务")
+      }
+    }
+
+    if !Workbench.projects(workspaces: store.workspaces, sessions: store.sessions).isEmpty {
+      Section("项目工具") {
+        Button { sheet = .git } label: { Label("查看 Git 变更", systemImage: "arrow.triangle.branch") }
+        Button { sheet = .files } label: { Label("浏览工作区文件", systemImage: "folder") }
+      }
+    }
+  }
+
+  private func targetRow(_ target: WorkbenchTarget, board: Workbench) -> some View {
+    let pinned = board.pinned.contains(target.id)
+    return HStack(spacing: 4) {
+      Button { open(target) } label: {
+        HStack(spacing: 14) {
+          moduleIcon(target.tab)
+          VStack(alignment: .leading, spacing: 4) {
+            Text(target.name).font(.headline)
+            Text(target.detail).font(.subheadline).foregroundStyle(.secondary)
+          }
+          .privacySensitive()
+          Spacer(minLength: 0)
+        }
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+
+      Button {
+        pins = board.toggling(target)
+        Haptics.selection()
+      } label: {
+        Image(systemName: pinned ? "pin.fill" : "pin")
+          .foregroundStyle(pinned ? MoonshotTab.hub.accentColor : Color.secondary)
+          .frame(width: 44, height: 44)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel("\(pinned ? "取消置顶" : "置顶")\(target.name) \(target.detail)")
+      .buttonStyle(.borderless)
+    }
+  }
+
+  private func paste() {
+    router.routePastedText(UIPasteboard.general.string ?? "", redlander: catalog, bluelanderLinks: links)
+  }
+
+  private func open(_ target: WorkbenchTarget) {
+    switch target {
+    case .ai(let host): router.open(host)
+    case .terminal(let client): router.open(client)
+    }
+  }
+
+  private func addTerminal() {
+    router.selectedTab = .bluelander
+    links.requestNewClient()
+  }
+}
+
+private extension View {
+  func bannerRow() -> some View {
+    listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+  }
+}
+
+private extension WorkbenchTarget {
+  var tab: MoonshotTab {
+    switch self {
+    case .ai: return .redlander
+    case .terminal: return .bluelander
+    }
+  }
+}
+
+private struct SessionShortcut: View {
+  let session: AgentSession
+  private var status: String {
+    switch session.status {
+    case .waitingInput: return "待回复"
+    case .running: return "运行中"
+    case .error: return "出错"
+    case .idle: return session.queuedCount > 0 ? "排队中" : "空闲"
+    }
+  }
+
+  var body: some View {
+    HStack(spacing: 12) {
+      Image(systemName: session.status == .waitingInput ? "hand.raised.fill" : session.agent.iconName)
+        .foregroundStyle(session.status == .waitingInput ? Color.orange : session.agent.tint)
+        .frame(width: 26)
+      VStack(alignment: .leading, spacing: 5) {
+        Text(session.title.isEmpty ? session.agent.displayName : session.title)
+          .font(.headline).lineLimit(2)
+        Text([status, session.agent.displayName, session.shortCwd].filter { !$0.isEmpty }.joined(separator: " · "))
+          .font(.subheadline).foregroundStyle(.secondary)
+      }
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+    }
+    .padding(.vertical, 4)
+    .contentShape(Rectangle())
+    .privacySensitive()
+  }
+}
+
+private struct ProjectPicker: View {
+  let paths: [String]
+  let mode: WorkspaceExplorerSheet.ExplorerTab
+  @Environment(\.dismiss) private var dismiss
+  @State private var selection: String?
+  @State private var search = ""
+
+  var body: some View {
+    NavigationStack {
+      List(paths.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { path in
+        Button { selection = path } label: {
+          Label(path, systemImage: "folder")
+            .lineLimit(3).truncationMode(.middle)
+        }
+      }
+      .navigationTitle(mode == .git ? "选择 Git 项目" : "选择工作区")
+      .navigationBarTitleDisplayMode(.inline)
+      .searchable(text: $search, prompt: "搜索路径")
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+      .sheet(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
+        if let path = selection { WorkspaceExplorerSheet(initialCwd: path, initialTab: mode) }
+      }
+    }
+  }
+}

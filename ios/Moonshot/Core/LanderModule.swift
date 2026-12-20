@@ -71,33 +71,43 @@ struct LanderPalette: Hashable {
 
 /// Top-level tabs in the Moonshot unified shell.
 enum MoonshotTab: String, CaseIterable, Identifiable, Hashable {
+  case hub
+  case tasks
   case redlander
   case bluelander
-  case hub
 
   var id: String { rawValue }
 
   var title: String {
     switch self {
-    case .redlander: return "Redlander"
-    case .bluelander: return "Bluelander"
-    case .hub: return "Moonshot"
+    case .hub: return "工作台"
+    case .tasks: return "任务中心"
+    case .redlander: return "AI 会话"
+    case .bluelander: return "终端"
     }
   }
 
   var iconName: String {
     switch self {
-    case .redlander: return "cpu.fill"
+    case .redlander: return "bubble.left.and.bubble.right.fill"
     case .bluelander: return "terminal.fill"
-    case .hub: return "sparkles"
+    case .hub: return "square.grid.2x2.fill"
+    case .tasks: return "checklist"
     }
   }
 
   var accentColor: Color {
     switch self {
-    case .redlander: return LanderPalette.redlander.primary
-    case .bluelander: return LanderPalette.bluelander.highlight
-    case .hub: return Color(red: 0.38, green: 0.64, blue: 0.98)
+    case .redlander: return Color(uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark ? LanderPalette.redlander.uiHighlight
+        : UIColor(red: 0.76, green: 0.22, blue: 0.12, alpha: 1)
+    })
+    case .bluelander: return Color(uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark ? LanderPalette.bluelander.uiHighlight
+        : UIColor(red: 0.02, green: 0.40, blue: 0.64, alpha: 1)
+    })
+    case .hub: return Color(uiColor: .systemIndigo)
+    case .tasks: return Color(uiColor: .systemIndigo)
     }
   }
 }
