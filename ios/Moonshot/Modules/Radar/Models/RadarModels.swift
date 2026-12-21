@@ -149,6 +149,7 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
     let title: String
     let headline: String
     let executiveSummary: [String]
+    let situation: RadarSituation?
     let status: String
     let primaryModel: String
     let modelUsed: String
@@ -177,7 +178,7 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, date, slot, title, headline, status, attempts, usage, sections
+        case id, date, slot, title, headline, situation, status, attempts, usage, sections
         case executiveSummary = "executive_summary"
         case primaryModel = "primary_model"
         case modelUsed = "model_used"
@@ -196,6 +197,7 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
         headline = (try? c.decode(String.self, forKey: .headline)) ?? ""
         executiveSummary = (try? c.decode([String].self, forKey: .executiveSummary)) ?? []
+        situation = try? c.decode(RadarSituation.self, forKey: .situation)
         status = (try? c.decode(String.self, forKey: .status)) ?? "ok"
         primaryModel = (try? c.decode(String.self, forKey: .primaryModel)) ?? ""
         modelUsed = (try? c.decode(String.self, forKey: .modelUsed)) ?? ""
@@ -207,6 +209,159 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
         pushResults = (try? c.decode([RadarPushResult].self, forKey: .pushResults)) ?? []
         itemCount = (try? c.decode(Int.self, forKey: .itemCount)) ?? sections.reduce(0) { $0 + $1.items.count }
         createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
+    }
+}
+
+// MARK: - AI Situation Intelligence Models (Word Cloud, Sector Heat, Convergence, Debates, Action Radar)
+
+struct RadarSituation: Decodable, Equatable {
+    let mood: String
+    let moodTone: String
+    let strategicVerdict: String
+    let wordCloud: [RadarWordCloudTerm]
+    let sectorHeat: [RadarSectorHeat]
+    let crossSourceSignals: [RadarCrossSourceSignal]
+    let debates: [RadarDebate]
+    let actionRadar: RadarActionRadar
+
+    private enum CodingKeys: String, CodingKey {
+        case mood, debates
+        case moodTone = "mood_tone"
+        case strategicVerdict = "strategic_verdict"
+        case wordCloud = "word_cloud"
+        case sectorHeat = "sector_heat"
+        case crossSourceSignals = "cross_source_signals"
+        case actionRadar = "action_radar"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mood = (try? c.decode(String.self, forKey: .mood)) ?? "高度活跃"
+        moodTone = (try? c.decode(String.self, forKey: .moodTone)) ?? "rising"
+        strategicVerdict = (try? c.decode(String.self, forKey: .strategicVerdict)) ?? ""
+        wordCloud = (try? c.decode([RadarWordCloudTerm].self, forKey: .wordCloud)) ?? []
+        sectorHeat = (try? c.decode([RadarSectorHeat].self, forKey: .sectorHeat)) ?? []
+        crossSourceSignals = (try? c.decode([RadarCrossSourceSignal].self, forKey: .crossSourceSignals)) ?? []
+        debates = (try? c.decode([RadarDebate].self, forKey: .debates)) ?? []
+        actionRadar = (try? c.decode(RadarActionRadar.self, forKey: .actionRadar)) ?? RadarActionRadar()
+    }
+}
+
+struct RadarWordCloudTerm: Identifiable, Decodable, Equatable {
+    let term: String
+    let weight: Int
+    let count: Int
+    let sentiment: String
+    let category: String
+
+    var id: String { term.lowercased() }
+
+    private enum CodingKeys: String, CodingKey { case term, weight, count, sentiment, category }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        term = (try? c.decode(String.self, forKey: .term)) ?? ""
+        weight = (try? c.decode(Int.self, forKey: .weight)) ?? 5
+        count = (try? c.decode(Int.self, forKey: .count)) ?? 0
+        sentiment = (try? c.decode(String.self, forKey: .sentiment)) ?? "neutral"
+        category = (try? c.decode(String.self, forKey: .category)) ?? ""
+    }
+}
+
+struct RadarSectorHeat: Identifiable, Decodable, Equatable {
+    let name: String
+    let count: Int
+    let heat: Int
+    let trend: String
+    let note: String
+
+    var id: String { name }
+
+    private enum CodingKeys: String, CodingKey { case name, count, heat, trend, note }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name)) ?? ""
+        count = (try? c.decode(Int.self, forKey: .count)) ?? 0
+        heat = (try? c.decode(Int.self, forKey: .heat)) ?? 50
+        trend = (try? c.decode(String.self, forKey: .trend)) ?? "steady"
+        note = (try? c.decode(String.self, forKey: .note)) ?? ""
+    }
+}
+
+struct RadarCrossSourceSignal: Identifiable, Decodable, Equatable {
+    let topic: String
+    let sources: [String]
+    let strength: String
+    let summary: String
+
+    var id: String { topic }
+
+    private enum CodingKeys: String, CodingKey { case topic, sources, strength, summary }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        topic = (try? c.decode(String.self, forKey: .topic)) ?? ""
+        sources = (try? c.decode([String].self, forKey: .sources)) ?? []
+        strength = (try? c.decode(String.self, forKey: .strength)) ?? "跨源共振"
+        summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+    }
+}
+
+struct RadarDebate: Identifiable, Decodable, Equatable {
+    let topic: String
+    let proLabel: String
+    let proView: String
+    let conLabel: String
+    let conView: String
+    let takeaway: String
+
+    var id: String { topic }
+
+    private enum CodingKeys: String, CodingKey {
+        case topic, takeaway
+        case proLabel = "pro_label"
+        case proView = "pro_view"
+        case conLabel = "con_label"
+        case conView = "con_view"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        topic = (try? c.decode(String.self, forKey: .topic)) ?? ""
+        proLabel = (try? c.decode(String.self, forKey: .proLabel)) ?? "支持派"
+        proView = (try? c.decode(String.self, forKey: .proView)) ?? ""
+        conLabel = (try? c.decode(String.self, forKey: .conLabel)) ?? "质疑派"
+        conView = (try? c.decode(String.self, forKey: .conView)) ?? ""
+        takeaway = (try? c.decode(String.self, forKey: .takeaway)) ?? ""
+    }
+}
+
+struct RadarActionRadar: Decodable, Equatable {
+    let opportunities: [String]
+    let watchClosely: [String]
+    let risks: [String]
+
+    var isEmpty: Bool {
+        opportunities.isEmpty && watchClosely.isEmpty && risks.isEmpty
+    }
+
+    init(opportunities: [String] = [], watchClosely: [String] = [], risks: [String] = []) {
+        self.opportunities = opportunities
+        self.watchClosely = watchClosely
+        self.risks = risks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case opportunities, risks
+        case watchClosely = "watch_closely"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        opportunities = (try? c.decode([String].self, forKey: .opportunities)) ?? []
+        watchClosely = (try? c.decode([String].self, forKey: .watchClosely)) ?? []
+        risks = (try? c.decode([String].self, forKey: .risks)) ?? []
     }
 }
 
@@ -265,6 +420,15 @@ struct RadarItem: Identifiable, Decodable, Equatable, Hashable {
 
     var hasRichDetail: Bool {
         !keyPoints.isEmpty || !analysis.isEmpty || !whyItMatters.isEmpty || !discussion.isEmpty
+    }
+
+    func matches(keyword raw: String) -> Bool {
+        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return true }
+        let blob = [title, subtitle, tag, takeaway, analysis, whyItMatters, discussion, entities.joined(separator: " ")]
+            .joined(separator: " ")
+            .lowercased()
+        return blob.contains(q)
     }
 
     private static func parseHTTPURL(_ raw: String) -> URL? {

@@ -36,6 +36,29 @@ final class RadarTests: XCTestCase {
             "title": "AI 视野 · 12/21 晚报",
             "headline": "开源 Agent 框架迎来端侧推理加速浪潮",
             "executive_summary": ["趋势1", "趋势2", "趋势3"],
+            "situation": {
+              "mood": "生态洗牌",
+              "mood_tone": "hot",
+              "strategic_verdict": "开源 Agent 工具链加速成型，与闭源厂商治理边界形成鲜明对照。",
+              "word_cloud": [
+                {"term": "Agent", "weight": 10, "count": 4, "sentiment": "rising", "category": "Agent与自动化"},
+                {"term": "Sandboxing", "weight": 7, "count": 1, "sentiment": "controversy", "category": "安全与治理"}
+              ],
+              "sector_heat": [
+                {"name": "Agent 与自动化", "count": 12, "heat": 94, "trend": "hot", "note": "桌面代理密集发布"}
+              ],
+              "cross_source_signals": [
+                {"topic": "本地 Agent 沙箱争议", "sources": ["aihot", "hackernews"], "strength": "强共振", "summary": "多平台同时热议"}
+              ],
+              "debates": [
+                {"topic": "云端 vs 端侧 Agent", "pro_label": "端侧隐私派", "pro_view": "数据不出本机", "con_label": "云端算力派", "con_view": "推理能力更强", "takeaway": "混合架构成为折中解"}
+              ],
+              "action_radar": {
+                "opportunities": ["试用开源本地 Agent 底座"],
+                "watch_closely": ["MCP 权限标准演进"],
+                "risks": ["关注上游限流与许可变更"]
+              }
+            },
             "status": "ok",
             "primary_model": "workbuddy/hy4flash-free",
             "model_used": "workbuddy/hy4flash-free",
@@ -89,6 +112,18 @@ final class RadarTests: XCTestCase {
         XCTAssertEqual(item.secondaryLinkLabel, "HN 讨论区")
         XCTAssertFalse(item.whyItMatters.isEmpty)
         XCTAssertFalse(item.discussion.isEmpty)
+        XCTAssertTrue(item.matches(keyword: "rust"))
+        XCTAssertTrue(item.matches(keyword: "Agent"))
+        XCTAssertFalse(item.matches(keyword: "nonexistent"))
+
+        let sit = try XCTUnwrap(ed.situation)
+        XCTAssertEqual(sit.mood, "生态洗牌")
+        XCTAssertEqual(sit.wordCloud.first?.term, "Agent")
+        XCTAssertEqual(sit.wordCloud.first?.weight, 10)
+        XCTAssertEqual(sit.sectorHeat.first?.heat, 94)
+        XCTAssertEqual(sit.crossSourceSignals.first?.sources, ["aihot", "hackernews"])
+        XCTAssertEqual(sit.debates.first?.proLabel, "端侧隐私派")
+        XCTAssertEqual(sit.actionRadar.opportunities.count, 1)
 
         let cfgJSON = #"""
         {

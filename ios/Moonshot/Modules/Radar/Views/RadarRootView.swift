@@ -4,7 +4,10 @@ struct RadarRootView: View {
     @EnvironmentObject private var store: RadarStore
     @EnvironmentObject private var magpie: MagpieStore
 
+    @State private var viewMode: RadarViewMode = .situation
     @State private var category: RadarCategoryFilter = .all
+    @State private var activeKeyword: String?
+    @State private var mustReadOnly = false
     @State private var showSettings = false
 
     private let accent = Color(uiColor: .systemIndigo)
@@ -88,6 +91,7 @@ struct RadarRootView: View {
         }
         .onChange(of: store.selectedEdition?.id) { _, _ in
             store.markLatestRead()
+            activeKeyword = nil
         }
     }
 
@@ -105,7 +109,7 @@ struct RadarRootView: View {
         .listStyle(.insetGrouped)
     }
 
-    // MARK: - Main Digest Feed (Scan Summaries -> Tap Into Rich Detail)
+    // MARK: - Main Content (Situation Room <-> Curated 40-Article Feed)
 
     private var contentList: some View {
         List {
@@ -155,54 +159,38 @@ struct RadarRootView: View {
             }
 
             if let edition = store.selectedEdition {
-                heroSection(edition)
+                let effectiveMode: RadarViewMode = (edition.situation == nil && viewMode == .situation) ? .articles : viewMode
 
-                categoryFilterBar(edition)
-                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
-                    .listRowBackground(Color.clear)
-
-                let visibleSections = edition.sections.filter { sec in
-                    category == .all || sec.id == category.rawValue
+                if edition.situation != nil {
+                    RadarModeBar(mode: $viewMode, articleCount: edition.itemCount)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                        .listRowBackground(Color.clear)
                 }
 
-                ForEach(visibleSections) { sec in
-                    Section {
-                        if sec.items.isEmpty {
-                            Text("本期该栏目暂无入选条目。")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(Array(sec.items.enumerated()), id: \.element.id) { index, item in
-                                NavigationLink {
-                                    RadarItemDetailView(
-                                        sectionID: sec.id,
-                                        sectionTitle: sec.title,
-                                        items: sec.items,
-                                        initialIndex: index
-                                    )
-                                } label: {
-                                    radarSummaryRow(item, index: index, sectionID: sec.id)
-                                }
+                heroSection(edition)
+
+                if effectiveMode == .situation, let situation = edition.situation {
+                    RadarSituationRoomSections(
+                        edition: edition,
+                        situation: situation,
+                        accent: accent,
+                        onSelectKeyword: { term in
+                            category = .all
+                            mustReadOnly = false
+                            activeKeyword = term
+                            withAnimation(.snappy(duration: 0.22)) {
+                                viewMode = .articles
+                            }
+                        },
+                        onOpenAllArticles: {
+                            activeKeyword = nil
+                            withAnimation(.snappy(duration: 0.22)) {
+                                viewMode = .articles
                             }
                         }
-                    } header: {
-                        HStack(spacing: 6) {
-                            Image(systemName: sectionIcon(sec.id))
-                                .foregroundStyle(sectionTint(sec.id))
-                            Text(sec.title)
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            Text("\(sec.items.count) 篇")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                        }
-                        .textCase(nil)
-                    } footer: {
-                        if !sec.summary.isEmpty {
-                            Text(sec.summary)
-                        }
-                    }
+                    )
+                } else {
+                    articlesFeedSections(edition)
                 }
 
                 auditSection(edition)
@@ -221,7 +209,7 @@ struct RadarRootView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("尚未生成任何期次")
                             .font(.subheadline.weight(.semibold))
-                        Text("点击下方按钮立即抓取 AIHOT、Hacker News、GitHub 热榜与前沿论文，并使用 workbuddy/hy4flash-free 生成每栏目 10 篇深度简报。")
+                        Text("点击下方按钮立即抓取 AIHOT、Hacker News、GitHub 热榜与前沿论文，并使用 workbuddy/hy4flash-free 生成每栏目 10 篇深度简报与 AI 局势研判。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Button {
@@ -242,6 +230,116 @@ struct RadarRootView: View {
         .font(.subheadline)
         .refreshable {
             await store.refreshAll(using: magpie)
+        }
+    }
+
+    // MARK: - Articles Feed Mode
+
+    @ViewBuilder
+    private func articlesFeedSections(_ edition: RadarEdition) -> some View {
+        if let kw = activeKeyword, !kw.isEmpty {
+            let totalMatch = edition.sections.reduce(0) { acc, sec in
+                acc + sec.items.filter { $0.matches(keyword: kw) }.count
+            }
+            Section {
+                HStack(spacing: 8) {
+                    Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                        .foregroundStyle(accent)
+                    Text("词云筛选：「\(kw)」· 共 \(totalMatch) 篇相关")
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("清除") {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            activeKeyword = nil
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 1)
+            }
+        }
+
+        categoryFilterBar(edition)
+            .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+            .listRowBackground(Color.clear)
+
+        let visibleSections = edition.sections.filter { sec in
+            category == .all || sec.id == category.rawValue
+        }
+        let filteredSections: [(section: RadarSection, items: [RadarItem])] = visibleSections.compactMap { sec in
+            let matched = sec.items.filter { item in
+                let okKW = activeKeyword.map { item.matches(keyword: $0) } ?? true
+                let okScore = !mustReadOnly || item.score >= 5
+                return okKW && okScore
+            }
+            if activeKeyword != nil || mustReadOnly {
+                return matched.isEmpty ? nil : (sec, matched)
+            }
+            return (sec, matched)
+        }
+
+        if filteredSections.isEmpty {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("当前筛选条件下暂无匹配文章。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("重置筛选查看全部") {
+                        activeKeyword = nil
+                        mustReadOnly = false
+                        category = .all
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 4)
+            }
+        } else {
+            ForEach(filteredSections, id: \.section.id) { pair in
+                let sec = pair.section
+                let items = pair.items
+                Section {
+                    if items.isEmpty {
+                        Text("本期该栏目暂无入选条目。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            NavigationLink {
+                                RadarItemDetailView(
+                                    sectionID: sec.id,
+                                    sectionTitle: sec.title,
+                                    items: items,
+                                    initialIndex: index
+                                )
+                            } label: {
+                                radarSummaryRow(item, index: index, sectionID: sec.id)
+                            }
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Image(systemName: sectionIcon(sec.id))
+                            .foregroundStyle(sectionTint(sec.id))
+                        Text(sec.title)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("\(items.count) 篇")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .textCase(nil)
+                } footer: {
+                    if !sec.summary.isEmpty && activeKeyword == nil && !mustReadOnly {
+                        Text(sec.summary)
+                    }
+                }
+            }
         }
     }
 
@@ -291,7 +389,16 @@ struct RadarRootView: View {
                         .background(slotTint(edition.slot).opacity(0.16), in: Capsule())
                         .foregroundStyle(slotTint(edition.slot))
 
-                    Text("\(edition.date) · \(edition.itemCount) 篇")
+                    if let mood = edition.situation?.mood, !mood.isEmpty {
+                        Text(mood)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
+
+                    Text("\(edition.itemCount) 篇")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
 
@@ -368,14 +475,43 @@ struct RadarRootView: View {
         .background(tint.opacity(0.12), in: Capsule())
     }
 
-    // MARK: - Category Filter Pills
+    // MARK: - Category + Must-Read Filter Pills
 
     private func categoryFilterBar(_ edition: RadarEdition) -> some View {
         let availableIDs = Set(edition.sections.map(\.id))
         let filters = RadarCategoryFilter.allCases.filter { $0 == .all || availableIDs.contains($0.rawValue) }
+        let mustReadCount = edition.sections.reduce(0) { acc, sec in
+            acc + sec.items.filter { $0.score >= 5 }.count
+        }
 
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                if mustReadCount > 0 {
+                    Button {
+                        Haptics.selection()
+                        withAnimation(.snappy(duration: 0.2)) {
+                            mustReadOnly.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "flame.fill").font(.caption2)
+                            Text("仅看必读")
+                                .font(.caption.weight(mustReadOnly ? .semibold : .regular))
+                            Text("\(mustReadCount)")
+                                .font(.caption2.monospacedDigit())
+                                .opacity(0.8)
+                        }
+                        .foregroundStyle(mustReadOnly ? .white : .red)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            mustReadOnly ? Color.red : Color.red.opacity(0.11),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 ForEach(filters) { f in
                     let selected = category == f
                     let count = f == .all
@@ -464,7 +600,6 @@ struct RadarRootView: View {
                     .lineLimit(2)
             }
 
-            // Compact detail signal strip so user knows rich breakdown awaits inside
             HStack(spacing: 8) {
                 if !item.keyPoints.isEmpty {
                     Label("\(item.keyPoints.count) 要点", systemImage: "list.bullet")

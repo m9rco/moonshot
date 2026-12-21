@@ -819,7 +819,39 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
         return json.loads(text)
     except json.JSONDecodeError:
         repaired = re.sub(r",\s*([}\]])", r"\1", text)
-        return json.loads(repaired, strict=False)
+        try:
+            return json.loads(repaired, strict=False)
+        except json.JSONDecodeError:
+            # Rescue valid item dicts inside "items": [...] if one item had a stray unescaped quote
+            items_pos = repaired.find('"items"')
+            if items_pos != -1:
+                arr_start = repaired.find("[", items_pos)
+                if arr_start != -1:
+                    rescued: list[dict[str, Any]] = []
+                    decoder = json.JSONDecoder(strict=False)
+                    pos = arr_start + 1
+                    n = len(repaired)
+                    while pos < n:
+                        brace = repaired.find("{", pos)
+                        if brace == -1:
+                            break
+                        try:
+                            obj, next_pos = decoder.raw_decode(repaired, brace)
+                            if isinstance(obj, dict) and obj.get("title"):
+                                rescued.append(obj)
+                            pos = next_pos
+                        except json.JSONDecodeError:
+                            pos = brace + 1
+                    if len(rescued) >= 5:
+                        title_m = re.search(r'"title"\s*:\s*"([^"]+)"', repaired[:items_pos])
+                        sum_m = re.search(r'"summary"\s*:\s*"([^"]+)"', repaired[:items_pos])
+                        return {
+                            "title": title_m.group(1) if title_m else "",
+                            "summary": sum_m.group(1) if sum_m else "",
+                            "highlights": [],
+                            "items": rescued,
+                        }
+            raise
 
 
 def call_magpie_chat(model: str, system_prompt: str, user_prompt: str, *, max_tokens: int, temperature: float) -> tuple[str, dict[str, Any]]:
@@ -1019,6 +1051,298 @@ def synthesize_single_section(
     )
 
 
+def _item_matches_term(item: dict[str, Any], term: str) -> bool:
+    needle = term.strip().lower()
+    if not needle:
+        return False
+    hay = " ".join(
+        [
+            str(item.get("title") or ""),
+            str(item.get("subtitle") or ""),
+            str(item.get("tag") or ""),
+            str(item.get("takeaway") or ""),
+            str(item.get("analysis") or ""),
+            str(item.get("discussion") or ""),
+            " ".join(str(e) for e in (item.get("entities") or [])),
+        ]
+    ).lower()
+    return needle in hay
+
+
+def build_fallback_situation(sections_out: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deterministic entity/sector aggregation used both as prompt grounding and resilient fallback."""
+    entity_counts: dict[str, dict[str, Any]] = {}
+    all_items: list[tuple[str, dict[str, Any]]] = []
+    for sec in sections_out:
+        sid = str(sec.get("id") or "")
+        for it in sec.get("items") or []:
+            all_items.append((sid, it))
+            seen_in_item: set[str] = set()
+            candidates = list(it.get("entities") or []) + ([it.get("tag")] if it.get("tag") else [])
+            for raw_term in candidates:
+                term = str(raw_term or "").strip()
+                if len(term) < 2 or len(term) > 22:
+                    continue
+                key = term.lower()
+                if key in seen_in_item or key in ("aihot", "hacker news", "product hunt", "hf papers", "github", "multi"):
+                    continue
+                seen_in_item.add(key)
+                rec = entity_counts.setdefault(key, {"term": term, "count": 0, "sources": set(), "controversy": 0})
+                rec["count"] += 1
+                rec["sources"].add(sid)
+                if it.get("tag") in ("争议", "安全") or "封" in str(it.get("title", "")) or "泄露" in str(it.get("title", "")):
+                    rec["controversy"] += 1
+
+    ranked_terms = sorted(
+        entity_counts.values(),
+        key=lambda r: (len(r["sources"]) * 2 + r["count"], r["count"]),
+        reverse=True,
+    )[:20]
+    max_score = max([len(r["sources"]) * 2 + r["count"] for r in ranked_terms] or [1])
+    word_cloud = []
+    for r in ranked_terms:
+        raw_w = len(r["sources"]) * 2 + r["count"]
+        weight = max(2, min(10, int(round(2 + 8 * (raw_w / max_score)))))
+        sent = "controversy" if r["controversy"] > 0 else ("rising" if len(r["sources"]) >= 2 else "neutral")
+        word_cloud.append(
+            {
+                "term": r["term"],
+                "weight": weight,
+                "count": r["count"],
+                "sentiment": sent,
+                "category": "",
+            }
+        )
+
+    sector_rules = [
+        ("Agent 与自动化", ["agent", "代理", "自动化", "技能", "mcp", "桌面", "workflow", "cli"]),
+        ("基础模型与推理", ["模型", "llm", "reasoning", "推理", "gpt", "claude", "gemini", "deepseek", "训练", "微调"]),
+        ("开源生态与工具", ["开源", "github", "rust", "python", "sdk", "框架", "工具", "插件"]),
+        ("安全、治理与版权", ["安全", "隐私", "许可", "争议", "反爬", "封禁", "泄露", "漂移", "深伪", "治理"]),
+        ("AI 应用与产品", ["产品", "新品", "应用", "设计", "搜索", "音频", "视频", "写作", "效率"]),
+        ("前沿科研与评测", ["论文", "评测", "benchmark", "研究", "arxiv", "实验", "视觉", "语音"]),
+    ]
+    sector_heat = []
+    for name, kws in sector_rules:
+        cnt = 0
+        for _, it in all_items:
+            blob = (
+                f"{it.get('title','')} {it.get('tag','')} {it.get('takeaway','')} "
+                f"{' '.join(it.get('entities') or [])}"
+            ).lower()
+            if any(k in blob for k in kws):
+                cnt += 1
+        if cnt > 0:
+            heat = min(98, max(20, int(round(cnt / max(1, len(all_items)) * 180))))
+            sector_heat.append({"name": name, "count": cnt, "heat": heat, "trend": "hot" if heat >= 65 else "up", "note": ""})
+    sector_heat.sort(key=lambda x: (x["count"], x["heat"]), reverse=True)
+
+    return {
+        "mood": "高度活跃",
+        "mood_tone": "rising",
+        "strategic_verdict": "",
+        "word_cloud": word_cloud,
+        "sector_heat": sector_heat[:6],
+        "cross_source_signals": [],
+        "debates": [],
+        "action_radar": {"opportunities": [], "watch_closely": [], "risks": []},
+    }
+
+
+def synthesize_situation_for_sections(
+    *,
+    config: dict[str, Any],
+    sections_out: list[dict[str, Any]],
+    fallback_title: str,
+) -> tuple[str, list[str], dict[str, Any], str, dict[str, Any]]:
+    """Single macro-intelligence pass producing headline, executive_summary, word cloud,
+    sector heat, cross-source convergence, core debates, and action radar."""
+    base_sit = build_fallback_situation(sections_out)
+
+    digest_lines: list[str] = []
+    for sec in sections_out:
+        sid = sec.get("id", "")
+        digest_lines.append(f"## 栏目 {sid}（{sec.get('title', '')}）：{sec.get('summary', '')}")
+        for idx, it in enumerate(sec.get("items") or [], 1):
+            ents = ",".join((it.get("entities") or [])[:4])
+            digest_lines.append(
+                f"  {idx}. [{it.get('tag','')}|score={it.get('score',4)}] {it.get('title','')} — {it.get('takeaway','')} (词:{ents})"
+            )
+
+    top_seed_terms = ", ".join(f"{w['term']}({w['count']})" for w in base_sit["word_cloud"][:20])
+
+    sys_prompt = (
+        "你是顶级 AI 战略情报主编，目标是帮助一位 AI 工程师/技术决策者在 30 秒内看透今日全球 AI 局势。\n"
+        "请综合以下 4 个栏目全部入选条目，保持思考极度精简，直接输出一个严格 JSON 对象（中文引号请用「」，不要输出 JSON 以外的文字）：\n"
+        "{\n"
+        '  "headline": "一句话概括本期跨栏目最核心主线（≤32字）",\n'
+        '  "executive_summary": ["宏观趋势洞察1（≤48字）", "宏观趋势洞察2（≤48字）", "宏观趋势洞察3（≤48字）"],\n'
+        '  "mood": "4字局势定调，如 争议升温 / 技术突破 / 生态洗牌 / 应用加速 / 治理收紧",\n'
+        '  "mood_tone": "hot | rising | breakthrough | alert | steady",\n'
+        '  "strategic_verdict": "2-3句话深度战略研判：今天这批跨源信息连起来看，反映出 AI 行业正在发生什么结构性变化，未来 1-2 周最值得盯紧的方向是什么。",\n'
+        '  "word_cloud": [\n'
+        '    {"term": "核心关键词/实体/技术词（优先使用素材中真实出现的词，便于点击筛选文章）", "weight": 10, "sentiment": "breakthrough | rising | controversy | neutral", "category": "所属赛道短名"}\n'
+        "  ],\n"
+        '  "sector_heat": [\n'
+        '    {"name": "赛道名（如 Agent与自动化 / 基础模型与推理 / 开源生态与工具 / 安全与治理 / 端侧与算力 / AI应用与产品 / 前沿科研）", "count": 12, "heat": 90, "trend": "hot | up | steady | cooling", "note": "1句点出该赛道今日核心动态"}\n'
+        "  ],\n"
+        '  "cross_source_signals": [\n'
+        '    {"topic": "跨至少2个栏目同时引爆的共振话题", "sources": ["aihot", "hackernews", "github"], "strength": "强共振 | 中共振", "summary": "1句话说明为何多方同时关注及背后信号"}\n'
+        "  ],\n"
+        '  "debates": [\n'
+        '    {"topic": "今日行业核心博弈/分歧议题", "pro_label": "正方立场短名（4-6字）", "pro_view": "正方核心论据（≤48字）", "con_label": "反方立场短名（4-6字）", "con_view": "反方核心质疑（≤48字）", "takeaway": "1句话局势推演"}\n'
+        "  ],\n"
+        '  "action_radar": {\n'
+        '    "opportunities": ["值得本周动手试用/跟进的开源工具或机会信号1", "机会信号2", "机会信号3"],\n'
+        '    "watch_closely": ["正在酝酿拐点、需持续盯紧的中期趋势1", "趋势2", "趋势3"],\n'
+        '    "risks": ["需警惕的封锁、合规、安全或成本风险1", "风险2"]\n'
+        "  }\n"
+        "}\n"
+        "数量要求：word_cloud 给 16~20 个权重分明(3~10)的高信号词；sector_heat 给 5~6 条赛道（heat 20~98）；cross_source_signals 给 2~4 条跨源共振；debates 给 2~3 条核心博弈。"
+    )
+    user_prompt = (
+        f"高频实体参考（已统计频次）：{top_seed_terms}\n\n"
+        + "\n".join(digest_lines)[:14500]
+    )
+
+    obj, model_used, usage, _ = run_llm_with_failover(
+        config,
+        sys_prompt,
+        user_prompt,
+        validator=lambda o: isinstance(o, dict) and bool(o.get("headline")),
+        max_tokens=12288,
+    )
+
+    if not obj:
+        return fallback_title, [sec["summary"] for sec in sections_out if sec.get("summary")][:3], base_sit, "", {}
+
+    all_items = [it for sec in sections_out for it in (sec.get("items") or [])]
+
+    # Normalize word cloud and attach real matched article counts so tapping any word filters accurately!
+    wc_out: list[dict[str, Any]] = []
+    seen_wc: set[str] = set()
+    for raw_w in obj.get("word_cloud") or []:
+        if not isinstance(raw_w, dict):
+            continue
+        term = str(raw_w.get("term") or "").strip()
+        if not term or term.lower() in seen_wc or len(term) > 26:
+            continue
+        seen_wc.add(term.lower())
+        matched = sum(1 for it in all_items if _item_matches_term(it, term))
+        try:
+            weight = max(2, min(10, int(raw_w.get("weight") or 5)))
+        except (TypeError, ValueError):
+            weight = 5
+        sent = str(raw_w.get("sentiment") or "neutral").strip().lower()
+        if sent not in ("breakthrough", "rising", "controversy", "neutral"):
+            sent = "neutral"
+        wc_out.append(
+            {
+                "term": term,
+                "weight": weight,
+                "count": matched,
+                "sentiment": sent,
+                "category": str(raw_w.get("category") or "").strip()[:16],
+            }
+        )
+    if len(wc_out) < 8:
+        for fb in base_sit["word_cloud"]:
+            if fb["term"].lower() not in seen_wc:
+                seen_wc.add(fb["term"].lower())
+                wc_out.append(fb)
+            if len(wc_out) >= 16:
+                break
+    wc_out.sort(key=lambda x: (x["weight"], x["count"]), reverse=True)
+
+    # Normalize sector heat
+    sh_out: list[dict[str, Any]] = []
+    for raw_s in obj.get("sector_heat") or []:
+        if not isinstance(raw_s, dict):
+            continue
+        name = str(raw_s.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            cnt = max(1, int(raw_s.get("count") or 1))
+        except (TypeError, ValueError):
+            cnt = 1
+        try:
+            heat = max(10, min(100, int(raw_s.get("heat") or 50)))
+        except (TypeError, ValueError):
+            heat = 50
+        trend = str(raw_s.get("trend") or "steady").strip().lower()
+        if trend not in ("hot", "up", "steady", "cooling"):
+            trend = "steady"
+        sh_out.append({"name": name, "count": cnt, "heat": heat, "trend": trend, "note": str(raw_s.get("note") or "").strip()[:80]})
+    if not sh_out:
+        sh_out = base_sit["sector_heat"]
+    sh_out.sort(key=lambda x: (x["heat"], x["count"]), reverse=True)
+
+    # Normalize cross-source convergence
+    cs_out: list[dict[str, Any]] = []
+    valid_sources = {"aihot", "hackernews", "github", "papers_products"}
+    for raw_c in obj.get("cross_source_signals") or []:
+        if not isinstance(raw_c, dict):
+            continue
+        topic = str(raw_c.get("topic") or "").strip()
+        if not topic:
+            continue
+        srcs = [str(s).strip() for s in (raw_c.get("sources") or []) if str(s).strip() in valid_sources]
+        cs_out.append(
+            {
+                "topic": topic,
+                "sources": srcs or ["aihot", "hackernews"],
+                "strength": str(raw_c.get("strength") or "跨源共振").strip()[:10],
+                "summary": str(raw_c.get("summary") or "").strip(),
+            }
+        )
+
+    # Normalize debates
+    debates_out: list[dict[str, Any]] = []
+    for raw_d in obj.get("debates") or []:
+        if not isinstance(raw_d, dict):
+            continue
+        topic = str(raw_d.get("topic") or "").strip()
+        if not topic:
+            continue
+        debates_out.append(
+            {
+                "topic": topic,
+                "pro_label": str(raw_d.get("pro_label") or "支持派").strip()[:12],
+                "pro_view": str(raw_d.get("pro_view") or "").strip(),
+                "con_label": str(raw_d.get("con_label") or "质疑派").strip()[:12],
+                "con_view": str(raw_d.get("con_view") or "").strip(),
+                "takeaway": str(raw_d.get("takeaway") or "").strip(),
+            }
+        )
+
+    ar = obj.get("action_radar") if isinstance(obj.get("action_radar"), dict) else {}
+    action_radar = {
+        "opportunities": [str(x).strip() for x in (ar.get("opportunities") or []) if str(x).strip()][:4],
+        "watch_closely": [str(x).strip() for x in (ar.get("watch_closely") or []) if str(x).strip()][:4],
+        "risks": [str(x).strip() for x in (ar.get("risks") or []) if str(x).strip()][:4],
+    }
+
+    mood_tone = str(obj.get("mood_tone") or "rising").strip().lower()
+    if mood_tone not in ("hot", "rising", "breakthrough", "alert", "steady"):
+        mood_tone = "rising"
+
+    situation = {
+        "mood": str(obj.get("mood") or "高度活跃").strip()[:12],
+        "mood_tone": mood_tone,
+        "strategic_verdict": str(obj.get("strategic_verdict") or "").strip(),
+        "word_cloud": wc_out[:22],
+        "sector_heat": sh_out[:7],
+        "cross_source_signals": cs_out[:4],
+        "debates": debates_out[:3],
+        "action_radar": action_radar,
+    }
+
+    headline = str(obj.get("headline") or fallback_title).strip()
+    exec_summary = [str(x).strip() for x in (obj.get("executive_summary") or []) if str(x).strip()][:4]
+    return headline, exec_summary, situation, model_used, usage
+
+
 def synthesize_briefing(
     *,
     config: dict[str, Any],
@@ -1035,7 +1359,6 @@ def synthesize_briefing(
     enabled_sections = [sid for sid in ("aihot", "hackernews", "github", "papers_products") if sid in fetched]
     primary = str(config.get("primary_model") or DEFAULT_CONFIG["primary_model"]).strip()
 
-    # Run all 4 categories in parallel so 40 deep articles finish in ~45-65s!
     sec_results: dict[str, dict[str, Any]] = {}
     all_attempts: list[dict[str, Any]] = []
     models_used: list[str] = []
@@ -1083,35 +1406,23 @@ def synthesize_briefing(
 
     sections_out = [sec_results[sid] for sid in enabled_sections if sid in sec_results]
 
-    # Synthesize crisp cross-section headline & executive summary
     if progress_cb:
         progress_cb("synthesizing_headline")
-    digest_lines: list[str] = []
-    for sec in sections_out:
-        top_titles = "; ".join(f"{it['title']}({it['takeaway'][:32]})" for it in sec["items"][:4])
-        digest_lines.append(f"[{sec['title']}] {sec['summary']} | 重点：{top_titles}")
 
-    headline = title
-    exec_summary: list[str] = []
     if models_used:
-        h_sys = (
-            "你是科技情报主编。根据以下4个栏目的要点，用极简思考直接输出严格 JSON（中文引号用「」）：\n"
-            '{"headline": "一句话概括本期跨栏目主线（≤32字）", "executive_summary": ["趋势洞察1（≤48字）", "趋势洞察2（≤48字）", "趋势洞察3（≤48字）"]}'
+        headline, exec_summary, situation, h_model, h_usage = synthesize_situation_for_sections(
+            config=config,
+            sections_out=sections_out,
+            fallback_title=title,
         )
-        h_obj, h_model, h_usage, _ = run_llm_with_failover(
-            config,
-            h_sys,
-            "\n".join(digest_lines),
-            validator=lambda o: isinstance(o, dict) and bool(o.get("headline")),
-            max_tokens=8192,
-        )
-        if h_obj:
-            headline = str(h_obj.get("headline") or title).strip()
-            exec_summary = [str(x).strip() for x in (h_obj.get("executive_summary") or []) if str(x).strip()][:4]
-            total_prompt_tokens += int(h_usage.get("prompt_tokens") or 0)
-            total_completion_tokens += int(h_usage.get("completion_tokens") or 0)
-            if h_model:
-                models_used.append(h_model)
+        total_prompt_tokens += int(h_usage.get("prompt_tokens") or 0)
+        total_completion_tokens += int(h_usage.get("completion_tokens") or 0)
+        if h_model:
+            models_used.append(h_model)
+    else:
+        headline = f"{now.strftime('%m/%d')} {slot_label}（原始信源降级版）"
+        exec_summary = [sec["summary"] for sec in sections_out if sec.get("summary")][:3]
+        situation = build_fallback_situation(sections_out)
 
     if not exec_summary:
         exec_summary = [sec["summary"] for sec in sections_out if sec.get("summary")][:3]
@@ -1120,10 +1431,8 @@ def synthesize_briefing(
         status = "degraded"
         model_used = "fallback-raw"
         fallback_used = True
-        headline = f"{now.strftime('%m/%d')} {slot_label}（原始信源降级版）"
     else:
         status = "ok"
-        # Most frequent model used across sections
         model_used = max(set(models_used), key=models_used.count)
         fallback_used = any(m != primary for m in models_used)
 
@@ -1145,6 +1454,7 @@ def synthesize_briefing(
         "title": title,
         "headline": headline,
         "executive_summary": exec_summary,
+        "situation": situation,
         "status": status,
         "primary_model": primary,
         "model_used": model_used,
@@ -1293,7 +1603,16 @@ def _feishu_send_card(edition: dict[str, Any]) -> dict[str, Any]:
         header_color = "orange" if edition.get("slot") == "morning" else "indigo"
 
         md_parts: list[str] = []
-        md_parts.append(f"**🎯 {edition.get('headline', '')}**\n")
+        sit = edition.get("situation") if isinstance(edition.get("situation"), dict) else {}
+        mood = sit.get("mood")
+        mood_prefix = f"【{mood}】" if mood else ""
+        md_parts.append(f"**🎯 {mood_prefix}{edition.get('headline', '')}**\n")
+        if sit.get("strategic_verdict"):
+            md_parts.append(f"> {sit['strategic_verdict']}\n")
+        wc = sit.get("word_cloud") or []
+        if wc:
+            tags_line = "  ".join(f"`#{w.get('term','')}`" for w in wc[:7] if w.get("term"))
+            md_parts.append(f"**☁️ 热点词云**：{tags_line}\n")
         if edition.get("executive_summary"):
             for i, b in enumerate(edition["executive_summary"][:3], 1):
                 md_parts.append(f"{i}. {b}")
@@ -1753,6 +2072,27 @@ def make_handler(store: RadarStore, coord: RadarCoordinator):
                 store.save_edition(ed)
                 ok_any = any(r.get("ok") for r in results)
                 self._send_json(200 if ok_any else 502, {"ok": ok_any, "results": results})
+                return
+
+            if path == "/v1/editions/latest/enrich":
+                ed = store.get_latest_edition()
+                if not ed:
+                    self._send_json(404, {"error": "暂无可增强的简报"})
+                    return
+                try:
+                    headline, exec_summary, sit, _, _ = synthesize_situation_for_sections(
+                        config=store.get_config(),
+                        sections_out=ed.get("sections") or [],
+                        fallback_title=ed.get("title") or "",
+                    )
+                    ed["headline"] = headline
+                    if exec_summary:
+                        ed["executive_summary"] = exec_summary
+                    ed["situation"] = sit
+                    store.save_edition(ed)
+                    self._send_json(200, {"ok": True, "edition": ed})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
 
             if path == "/v1/deep-dive":
