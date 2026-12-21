@@ -86,15 +86,24 @@ struct WorkbenchView: View {
                   ForEach(chips) { chip in
                     let color = MagpieQuotaStyle.color(forRemainingFraction: Double(chip.percent) / 100.0)
                     HStack(spacing: 4) {
-                      Circle()
-                        .fill(chip.hasWarning ? Color.orange : color)
-                        .frame(width: 5, height: 5)
+                      if let brand = chip.brand {
+                        AgentIcon(brand, size: 12)
+                      } else {
+                        Circle()
+                          .fill(chip.hasWarning ? Color.orange : color)
+                          .frame(width: 5, height: 5)
+                      }
                       Text(chip.label)
                         .foregroundStyle(.secondary)
                       Text("\(chip.percent)%")
                         .fontWeight(.semibold)
                         .monospacedDigit()
                         .foregroundStyle(color)
+                      if chip.brand != nil && chip.hasWarning {
+                        Circle()
+                          .fill(Color.orange)
+                          .frame(width: 5, height: 5)
+                      }
                     }
                     .font(.caption2)
                     .padding(.horizontal, 7)

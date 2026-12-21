@@ -369,9 +369,19 @@ struct MagpieSignInSheet: View {
                                     busy = false
                                 }
                             } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title).font(.subheadline.weight(.medium))
-                                    Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    MagpieBrandBadge(
+                                        provider: item.id,
+                                        name: item.title,
+                                        fallbackSymbol: "person.badge.key.fill",
+                                        fallbackTint: MoonshotTab.magpie.accentColor,
+                                        boxSize: 28,
+                                        iconSize: 18
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title).font(.subheadline.weight(.medium))
+                                        Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                             .disabled(busy)

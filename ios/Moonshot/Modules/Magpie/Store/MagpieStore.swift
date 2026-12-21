@@ -45,13 +45,15 @@ final class MagpieStore: ObservableObject {
         let label: String
         let percent: Int
         let hasWarning: Bool
+        let brand: AgentBrand?
     }
 
     var workbenchQuotaChips: [WorkbenchQuotaChip] {
         snapshot.quotas.filter(\.hasLiveQuota).prefix(4).compactMap { entry in
             guard let pct = entry.workbenchHeadlinePct else { return nil }
+            let brand = MagpieQuotaStyle.agentBrand(for: entry)
             let base: String
-            if entry.serviceDisplayName.lowercased().contains("antigravity") {
+            if brand == .antigravity {
                 base = "AGY \(entry.shortPlanBadge ?? "")".trimmingCharacters(in: .whitespaces)
             } else {
                 base = entry.serviceDisplayName
@@ -60,7 +62,8 @@ final class MagpieStore: ObservableObject {
                 id: entry.id,
                 label: base,
                 percent: pct,
-                hasWarning: entry.hasExhaustedWindow
+                hasWarning: entry.hasExhaustedWindow,
+                brand: brand
             )
         }
     }

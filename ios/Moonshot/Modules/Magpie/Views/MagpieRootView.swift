@@ -568,8 +568,14 @@ struct MagpieRootView: View {
 
     private func pluginStatusRow(_ plugin: MagpiePluginItem, isOptionalSibling: Bool = false) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: plugin.signedIn ? "checkmark.seal.fill" : "puzzlepiece.extension.fill")
-                .foregroundStyle(plugin.signedIn ? .green : (isOptionalSibling ? .secondary : accent))
+            MagpieBrandBadge(
+                provider: plugin.id,
+                name: plugin.name,
+                fallbackSymbol: plugin.signedIn ? "checkmark.seal.fill" : "puzzlepiece.extension.fill",
+                fallbackTint: plugin.signedIn ? .green : (isOptionalSibling ? .secondary : accent),
+                boxSize: 28,
+                iconSize: 18
+            )
             VStack(alignment: .leading, spacing: 2) {
                 Text(plugin.name).font(.subheadline.weight(.medium))
                 Text(
@@ -655,14 +661,14 @@ struct MagpieRootView: View {
                 DisclosureGroup(isExpanded: $showAccountsList) {
                     ForEach(store.snapshot.accounts) { acct in
                         HStack(spacing: 10) {
-                            Image(systemName: acct.kind == "account" ? "person.crop.circle.fill" : "key.fill")
-                                .font(.caption)
-                                .foregroundStyle(acct.kind == "account" ? accent : .secondary)
-                                .frame(width: 24, height: 24)
-                                .background(
-                                    (acct.kind == "account" ? accent : Color.secondary).opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
+                            MagpieBrandBadge(
+                                provider: acct.provider,
+                                name: acct.providerName,
+                                fallbackSymbol: acct.kind == "account" ? "person.crop.circle.fill" : "key.fill",
+                                fallbackTint: acct.kind == "account" ? accent : .secondary,
+                                boxSize: 26,
+                                iconSize: 17
+                            )
 
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 5) {
@@ -715,9 +721,25 @@ struct MagpieRootView: View {
         return VStack(alignment: .leading, spacing: 9) {
             // Row 1: Identity + Status Toggle
             HStack(alignment: .center, spacing: 9) {
-                Circle()
-                    .fill(provider.isEnabled ? (provider.ready ? Color.green : Color.orange) : Color.secondary.opacity(0.45))
-                    .frame(width: 8, height: 8)
+                if let brand = MagpieQuotaStyle.agentBrand(provider: provider.id, name: provider.name) {
+                    ZStack(alignment: .bottomTrailing) {
+                        MagpieBrandBadge(
+                            provider: provider.id,
+                            name: provider.name,
+                            fallbackTint: brand.tint,
+                            boxSize: 28,
+                            iconSize: 18
+                        )
+                        Circle()
+                            .fill(provider.isEnabled ? (provider.ready ? Color.green : Color.orange) : Color.secondary.opacity(0.5))
+                            .frame(width: 7, height: 7)
+                            .overlay(Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 1.5))
+                    }
+                } else {
+                    Circle()
+                        .fill(provider.isEnabled ? (provider.ready ? Color.green : Color.orange) : Color.secondary.opacity(0.45))
+                        .frame(width: 8, height: 8)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
@@ -978,9 +1000,13 @@ struct MagpieRootView: View {
                 MagpieFlowLayout(spacing: 6, rowSpacing: 5) {
                     ForEach(group.displayMembers) { member in
                         HStack(spacing: 4) {
-                            Circle()
-                                .fill(member.ready ? Color.green : Color.orange)
-                                .frame(width: 5, height: 5)
+                            if let brand = MagpieQuotaStyle.agentBrand(provider: member.providerLabel, name: member.modelLabel) {
+                                AgentIcon(brand, size: 11)
+                            } else {
+                                Circle()
+                                    .fill(member.ready ? Color.green : Color.orange)
+                                    .frame(width: 5, height: 5)
+                            }
                             Text(member.providerLabel)
                                 .font(.caption2.weight(.medium))
                             if !member.modelLabel.isEmpty {
@@ -1151,6 +1177,9 @@ struct MagpieRootView: View {
                             }
 
                             HStack(spacing: 5) {
+                                if let brand = MagpieQuotaStyle.agentBrand(provider: "\(row.provider) \(row.model)", name: row.displayProvider) {
+                                    AgentIcon(brand, size: 11)
+                                }
                                 Text(row.displayProvider)
                                     .lineLimit(1)
                                 if row.inputTokens > 0 || row.outputTokens > 0 {

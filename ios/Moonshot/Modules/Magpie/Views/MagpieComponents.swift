@@ -169,17 +169,24 @@ enum MagpieQuotaStyle {
         return .green
     }
 
+    static func agentBrand(provider: String, name: String) -> AgentBrand? {
+        let key = "\(provider) \(name)".lowercased()
+        if key.contains("workbuddy") { return .workbuddy }
+        if key.contains("codebuddy") { return .codebuddy }
+        if key.contains("agy") || key.contains("agv") || key.contains("antigravity") { return .antigravity }
+        if key.contains("codex") || key.contains("chatgpt") || key.contains("openai") { return .codex }
+        return nil
+    }
+
+    static func agentBrand(for entry: MagpieQuotaEntry) -> AgentBrand? {
+        agentBrand(provider: entry.provider, name: entry.name)
+    }
+
     static func iconAndTint(for entry: MagpieQuotaEntry, accent: Color) -> (icon: String, tint: Color) {
+        if let brand = agentBrand(for: entry) {
+            return ("sparkles", brand.tint)
+        }
         let key = "\(entry.provider) \(entry.name)".lowercased()
-        if key.contains("agy") || key.contains("antigravity") {
-            return ("sparkles", .indigo)
-        }
-        if key.contains("workbuddy") {
-            return ("bird.fill", accent)
-        }
-        if key.contains("codex") || key.contains("chatgpt") || key.contains("openai") {
-            return ("bolt.circle.fill", .green)
-        }
         if key.contains("claude") || key.contains("anthropic") {
             return ("brain.head.profile", .orange)
         }
@@ -199,6 +206,51 @@ enum MagpieQuotaStyle {
         if lower.contains("pro") { return accent }
         if lower.contains("plus") { return .blue }
         return .secondary
+    }
+}
+
+struct MagpieBrandBadge: View {
+    let provider: String
+    let name: String
+    var fallbackSymbol: String? = nil
+    var fallbackTint: Color? = nil
+    var boxSize: CGFloat = 32
+    var iconSize: CGFloat = 21
+
+    private func resolvedFallback() -> (symbol: String, tint: Color) {
+        let key = "\(provider) \(name)".lowercased()
+        if key.contains("claude") || key.contains("anthropic") {
+            return ("brain.head.profile", .orange)
+        }
+        if key.contains("copilot") || key.contains("github") {
+            return ("chevron.left.forwardslash.chevron.right", .blue)
+        }
+        if key.contains("gemini") {
+            return ("sparkles", .indigo)
+        }
+        if key.contains("magpie") {
+            return ("bird.fill", MoonshotTab.magpie.accentColor)
+        }
+        return (fallbackSymbol ?? "gauge.with.dots.needle.67percent", fallbackTint ?? MoonshotTab.magpie.accentColor)
+    }
+
+    var body: some View {
+        let brand = MagpieQuotaStyle.agentBrand(provider: provider, name: name)
+        let fallback = resolvedFallback()
+        let tint = brand?.tint ?? fallback.tint
+        let corner = max(7, boxSize * 0.27)
+
+        Group {
+            if let brand {
+                AgentIcon(brand, size: iconSize)
+            } else {
+                Image(systemName: fallback.symbol)
+                    .font(.system(size: iconSize * 0.68, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+        }
+        .frame(width: boxSize, height: boxSize)
+        .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
 }
 
@@ -235,11 +287,14 @@ struct MagpieQuotaCardView: View {
 
     private func headerRow(icon: String, tint: Color) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            Image(systemName: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 30, height: 30)
-                .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            MagpieBrandBadge(
+                provider: entry.provider,
+                name: entry.name,
+                fallbackSymbol: icon,
+                fallbackTint: tint,
+                boxSize: 32,
+                iconSize: 21
+            )
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {

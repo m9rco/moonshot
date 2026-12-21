@@ -266,9 +266,15 @@ final class MagpieTests: XCTestCase {
         XCTAssertEqual(chips[0].label, "WorkBuddy")
         XCTAssertEqual(chips[0].percent, 76)
         XCTAssertFalse(chips[0].hasWarning)
+        XCTAssertEqual(chips[0].brand, .workbuddy)
         XCTAssertEqual(chips[1].label, "AGY Ultra")
         XCTAssertEqual(chips[1].percent, 87)
         XCTAssertTrue(chips[1].hasWarning)
+        XCTAssertEqual(chips[1].brand, .antigravity)
+
+        XCTAssertEqual(MagpieQuotaStyle.agentBrand(provider: "codex", name: "ChatGPT"), .codex)
+        XCTAssertEqual(MagpieQuotaStyle.agentBrand(provider: "codebuddy", name: "CodeBuddy"), .codebuddy)
+        XCTAssertNil(MagpieQuotaStyle.agentBrand(provider: "openlux", name: "OpenLux"))
     }
 
     func testActionableUnsignedPluginsSuppressSiblingEditionWhenSignedIn() throws {
