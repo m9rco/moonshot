@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Moonshot · 快捷指令</title>
+<style>
+:root{color-scheme:light dark;--bg:#f6f6f9;--card:white;--ink:#15171e;--muted:#585b69;--line:#e6e6ea;--accent:#ac2d1c}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0d14;--card:#181b25;--ink:#f8f8fb;--muted:#b8bcca;--line:#2b2f3b;--accent:#ff896b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+main{max-width:35rem;margin:auto;padding:28px 18px max(36px,env(safe-area-inset-bottom))}
+header{display:flex;align-items:center;gap:14px}img{width:58px;height:58px;border-radius:14px}
+h1{font-size:22px;letter-spacing:-.4px;line-height:1.25;margin:3px 0}small,footer,p{color:var(--muted);font-size:14px;margin:6px 0}
+small{font-size:12px;letter-spacing:.6px;font-weight:600}section{background:var(--card);padding:0 16px;border-radius:18px;margin:14px 0}
+article{padding:14px 0}article+article{border-top:1px solid var(--line)}h2{font-size:16px;margin:0}strong{font-size:15px}
+button,a{font:inherit;border:0;color:var(--accent);font-weight:600;text-decoration:none;display:flex;align-items:center;min-height:44px}
+button{justify-content:center;background:#cc3925;color:#fff;width:100%;border-radius:13px;margin-top:12px;cursor:pointer}
+a{justify-content:space-between;gap:8px}a span{font-size:13px}a:active,button:active{opacity:.7}summary{cursor:pointer;padding:10px 0;font-size:14px}footer{font-size:13px;padding:0 4px}
+</style>
+<main>
+<header><img src="moonshot-icon-9cb9ed7c1ac679d8.png" alt=""><div><small>MARCO PRIVATE SOURCE</small><h1>Moonshot 自动更新</h1><p>0.2.4（18） · iPhone 快捷指令</p></div></header>
+<section>
+<article><h2>导入前</h2>
+<p>连接 Wi-Fi。确认 Moonshot 已保留灵动岛扩展后，打开 SideStore → Settings → Advanced Settings → User Customizations，关闭 Customize App Extensions。这个设置影响所有应用。</p>
+<button id="copy">复制私有源订阅地址</button>
+<p id="status" role="status">导入时按提示粘贴。请勿分享此页、地址或配置后的指令。</p></article>
+<article><a download href="updates18/Moonshot 首次升级 18.shortcut">首次升级 18 <span>下载 ↓</span></a>
+<p>仅供构建 17 升级。解锁手机运行一次，安装时若被询问，请选 Keep App Extensions。已安装 18 或更高版本请跳过。</p></article>
+<article><a download href="updates18/Moonshot 自动更新.shortcut">Moonshot 自动更新 <span>下载 ↓</span></a>
+<p>装好 18 后导入。先在解锁状态运行并授权，随后在「快捷指令 → 自动化」设置每日 03:15 立即运行。只有新版通过校验后才会开启 LocalDevVPN，安装完成后会将它断开。</p></article>
+<article><a download href="updates18/Moonshot 断开更新隧道.shortcut">断开更新隧道 <span>下载 ↓</span></a>
+<p>建议设为每日 03:30 立即运行。只处理留下更新标记的情况。若安装中途报错，确认任务已停再运行此指令并检查 VPN 状态。</p></article>
+</section>
+<footer><a download href="Moonshot-18.zip">下载全部指令和说明 <span>ZIP ↓</span></a>
+<details><summary>下载后打不开？</summary><p>用 Safari 打开本页面，下载 ZIP，在「文件 → 下载项」解压并依次轻点指令。若原来有其他 VPN，请先确认本次切换不会打断正在使用的连接。iOS 首次授权或锁屏时可能需要确认。</p></details>
+<p>此流程通过 SideStore 安装文件。重签续期仍由 SideStore 处理。</p></footer>
+</main>
+<script>
+const button=document.getElementById('copy');
+button.addEventListener('click',async()=>{
+  const status=document.getElementById('status');
+  const address=new URL('apps.json',location.href).href;
+  try {
+    await navigator.clipboard.writeText(address);
+    status.textContent='已复制。请在导入指令时粘贴，不要转发。';
+  } catch {
+    window.prompt('请手动复制此私有地址，勿转发',address);
+  }
+});
+</script>
+</html>
