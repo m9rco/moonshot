@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 
 enum RadarViewMode: String, CaseIterable, Identifiable {
@@ -75,10 +74,13 @@ struct RadarSituationRoomSections: View {
                         Text("今日局势定调：\(situation.mood)")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(moodColor(situation.moodTone))
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 8)
                         Text("综合 \(edition.itemCount) 篇跨源信号")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                            .fixedSize()
                     }
 
                     Text(situation.strategicVerdict)
@@ -89,7 +91,7 @@ struct RadarSituationRoomSections: View {
                 }
                 .padding(.vertical, 3)
             } header: {
-                Text("宏观态势研判")
+                sectionHeader("宏观态势研判", icon: "sparkles.rectangle.stack")
             }
         }
 
@@ -103,29 +105,21 @@ struct RadarSituationRoomSections: View {
                         }
                     }
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         legendDot("技术突破", color: .indigo)
-                        legendDot("生态升温", color: .green)
+                        legendDot("生态升温", color: Color(red: 0.04, green: 0.62, blue: 0.42))
                         legendDot("争议/风险", color: .orange)
-                        Spacer()
-                        Text("点词直筛文章")
+                        Spacer(minLength: 4)
+                        Text("点词直筛")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                            .fixedSize()
                     }
                     .padding(.top, 2)
                 }
                 .padding(.vertical, 4)
             } header: {
-                HStack {
-                    Label("热点词云", systemImage: "cloud.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("\(situation.wordCloud.count) 个高频信号词")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .textCase(nil)
+                sectionHeader("热点词云", icon: "cloud.fill", trailing: "\(situation.wordCloud.count) 个高频信号词")
             }
         }
 
@@ -134,16 +128,18 @@ struct RadarSituationRoomSections: View {
             Section {
                 ForEach(situation.crossSourceSignals) { sig in
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
+                        HStack(alignment: .top, spacing: 6) {
                             Text(sig.strength)
                                 .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Color.red.opacity(0.13), in: Capsule())
                                 .foregroundStyle(.red)
+                                .fixedSize()
+                                .padding(.top, 1)
                             Text(sig.topic)
                                 .font(.subheadline.weight(.semibold))
-                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         if !sig.summary.isEmpty {
@@ -153,7 +149,7 @@ struct RadarSituationRoomSections: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
 
-                        HStack(spacing: 5) {
+                        MagpieFlowLayout(spacing: 5, rowSpacing: 5) {
                             ForEach(sig.sources, id: \.self) { src in
                                 Text(sourceLabel(src))
                                     .font(.caption2.weight(.medium))
@@ -162,98 +158,23 @@ struct RadarSituationRoomSections: View {
                                     .background(sourceColor(src).opacity(0.12), in: Capsule())
                                     .foregroundStyle(sourceColor(src))
                             }
-                            Spacer()
                         }
                     }
                     .padding(.vertical, 3)
                 }
             } header: {
-                HStack {
-                    Label("跨源共振事件", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("多平台同时引爆")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .textCase(nil)
+                sectionHeader("跨源共振事件", icon: "antenna.radiowaves.left.and.right", trailing: "多平台同时引爆")
             }
         }
 
-        // 4. Sector Heat Distribution Chart (SwiftUI Charts)
+        // 4. Sector Heat Distribution (Unified Ranked Horizontal Bars)
         if !situation.sectorHeat.isEmpty {
             Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    Chart(situation.sectorHeat) { sec in
-                        BarMark(
-                            x: .value("热度", sec.heat),
-                            y: .value("赛道", sec.name)
-                        )
-                        .foregroundStyle(sectorBarColor(sec).gradient)
-                        .cornerRadius(4)
-                        .annotation(position: .trailing, spacing: 4) {
-                            Text("\(sec.heat)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .chartXScale(domain: 0...112)
-                    .chartXAxis(.hidden)
-                    .chartYAxis {
-                        AxisMarks { value in
-                            AxisValueLabel {
-                                if let label = value.as(String.self) {
-                                    Text(label)
-                                        .font(.caption2.weight(.medium))
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: CGFloat(max(130, situation.sectorHeat.count * 30)))
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(situation.sectorHeat) { sec in
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: trendIcon(sec.trend))
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(sectorBarColor(sec))
-                                    .frame(width: 14)
-                                    .padding(.top, 2)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    HStack(spacing: 6) {
-                                        Text(sec.name)
-                                            .font(.caption.weight(.semibold))
-                                        Text("\(sec.count) 篇")
-                                            .font(.caption2.monospacedDigit())
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    if !sec.note.isEmpty {
-                                        Text(sec.note)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }
+                ForEach(Array(situation.sectorHeat.enumerated()), id: \.element.id) { index, sec in
+                    sectorHeatRow(rank: index + 1, sector: sec)
                 }
-                .padding(.vertical, 4)
             } header: {
-                HStack {
-                    Label("赛道热度分布", systemImage: "chart.bar.xaxis")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("热度指数 0-100")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .textCase(nil)
+                sectionHeader("赛道热度分布", icon: "chart.bar.xaxis", trailing: "热度指数 0-100")
             }
         }
 
@@ -280,6 +201,7 @@ struct RadarSituationRoomSections: View {
                                 icon: "exclamationmark.bubble.fill"
                             )
                         }
+                        .fixedSize(horizontal: false, vertical: true)
 
                         if !debate.takeaway.isEmpty {
                             HStack(alignment: .top, spacing: 5) {
@@ -299,16 +221,7 @@ struct RadarSituationRoomSections: View {
                     .padding(.vertical, 4)
                 }
             } header: {
-                HStack {
-                    Label("核心博弈与分歧", systemImage: "scale.3d")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Text("看清正反立场")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-                .textCase(nil)
+                sectionHeader("核心博弈与分歧", icon: "scale.3d", trailing: "看清正反立场")
             }
         }
 
@@ -343,10 +256,7 @@ struct RadarSituationRoomSections: View {
                 }
                 .padding(.vertical, 4)
             } header: {
-                Label("行动与机会雷达", systemImage: "scope")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .textCase(nil)
+                sectionHeader("行动与机会雷达", icon: "scope")
             }
         }
 
@@ -366,6 +276,26 @@ struct RadarSituationRoomSections: View {
     }
 
     // MARK: - Subcomponents
+
+    private func sectionHeader(_ title: String, icon: String, trailing: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accent)
+                Text(title)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            Spacer()
+            if let trailing, !trailing.isEmpty {
+                Text(trailing)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .textCase(nil)
+    }
 
     private func wordCloudChip(_ item: RadarWordCloudTerm) -> some View {
         let color = sentimentColor(item.sentiment)
@@ -388,6 +318,7 @@ struct RadarSituationRoomSections: View {
                 Text(item.term)
                     .font(.system(size: fontSize, weight: fontWeight))
                     .foregroundStyle(color)
+                    .lineLimit(1)
                 if item.count > 0 {
                     Text("\(item.count)")
                         .font(.system(size: 10, weight: .bold).monospacedDigit())
@@ -404,34 +335,108 @@ struct RadarSituationRoomSections: View {
         .buttonStyle(.plain)
     }
 
+    private func sectorHeatRow(rank: Int, sector: RadarSectorHeat) -> some View {
+        let color = sectorBarColor(sector)
+        let ratio = CGFloat(min(100, max(6, sector.heat))) / 100.0
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("\(rank)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(rank <= 2 ? color : .secondary)
+                    .frame(width: 18, height: 18)
+                    .background(
+                        (rank <= 2 ? color.opacity(0.14) : Color.secondary.opacity(0.10)),
+                        in: Circle()
+                    )
+
+                Text(sector.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+
+                if sector.count > 0 {
+                    Text("\(sector.count) 篇")
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.secondary.opacity(0.10), in: Capsule())
+                        .fixedSize()
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 3) {
+                    Image(systemName: trendIcon(sector.trend))
+                        .font(.system(size: 10, weight: .bold))
+                    Text("\(sector.heat)")
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                }
+                .foregroundStyle(color)
+                .fixedSize()
+            }
+
+            Capsule()
+                .fill(Color.secondary.opacity(0.12))
+                .frame(height: 7)
+                .overlay(alignment: .leading) {
+                    GeometryReader { geo in
+                        Capsule()
+                            .fill(color.gradient)
+                            .frame(width: max(8, geo.size.width * ratio), height: 7)
+                    }
+                }
+                .clipShape(Capsule())
+
+            if !sector.note.isEmpty {
+                Text(sector.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     private func legendDot(_ title: String, color: Color) -> some View {
         HStack(spacing: 4) {
             Circle().fill(color).frame(width: 6, height: 6)
-            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(title).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
     private func stanceBox(label: String, view: String, tint: Color, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(label, systemImage: icon)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(tint)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.bold))
+                Text(label)
+                    .font(.caption2.weight(.bold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(tint)
             Text(view)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     private func radarBucket(title: String, items: [String], icon: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label(title, systemImage: icon)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(tint)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.bold))
+                Text(title)
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(tint)
             ForEach(items, id: \.self) { line in
                 Text("• \(line)")
                     .font(.footnote)
