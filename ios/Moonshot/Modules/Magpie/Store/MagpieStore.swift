@@ -1,0 +1,468 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class MagpieStore: ObservableObject {
+    private let profilesKey = "moonshot.magpie.profiles.v1"
+    private let activeIDKey = "moonshot.magpie.activeProfileID.v1"
+
+    @Published var profiles: [MagpieGatewayProfile] = []
+    @Published var activeProfileID: UUID?
+    @Published var incomingInvite: MagpieConnectInvite?
+
+    @Published var period: MagpieUsagePeriod = .today
+    @Published var section: MagpieControlSection = .dashboard
+
+    @Published var snapshot = MagpieDashboardSnapshot()
+    @Published var isLoading = false
+    @Published var isRefreshingQuotas = false
+    @Published var errorMessage: String?
+    @Published var actionNotice: String?
+
+    @Published var testingProviders: Set<String> = []
+    @Published var providerTests: [String: [MagpieProtocolTestResult]] = [:]
+    @Published var busyProviderIDs: Set<String> = []
+    @Published var busyKeyIDs: Set<String> = []
+
+    @Published var newlyCreatedKeySecret: (name: String, secret: String)?
+    @Published var activeSignIn: MagpieSignInSession?
+
+    private let client = MagpieClient()
+
+    var activeProfile: MagpieGatewayProfile? {
+        if let id = activeProfileID, let found = profiles.first(where: { $0.id == id }) {
+            return found
+        }
+        return profiles.first
+    }
+
+    var isConfigured: Bool {
+        activeProfile != nil
+    }
+
+    var workbenchSummary: String {
+        guard let profile = activeProfile else {
+            return "连接 Magpie 网关，实时监控额度与渠道"
+        }
+        if isLoading && snapshot.updatedAt == nil {
+            return "\(profile.name) · 正在同步状态…"
+        }
+        if let err = errorMessage, snapshot.updatedAt == nil {
+            return "\(profile.name) · \(err)"
+        }
+        let enabledProviders = snapshot.providers.filter(\.isEnabled).count
+        let totalProviders = snapshot.providers.count
+        let modelsCount = snapshot.gateway?.models ?? snapshot.providers.reduce(0) { $0 + $1.exposed }
+        let calls = snapshot.usage.calls
+        if let lowest = snapshot.quotas.compactMap(\.lowestRemainingPct).min() {
+            return "\(profile.name) · \(enabledProviders)/\(totalProviders) 渠道 · 最低余量 \(Int(lowest.rounded()))%"
+        }
+        if totalProviders > 0 {
+            return "\(profile.name) · \(enabledProviders)/\(totalProviders) 渠道 · \(modelsCount) 模型 · 今日 \(calls) 次调用"
+        }
+        return "\(profile.name) · \(profile.endpointSummary)"
+    }
+
+    init(loadSaved: Bool = true) {
+        guard loadSaved else { return }
+        loadProfiles()
+    }
+
+    // MARK: - Profile Persistence
+
+    private func loadProfiles() {
+        if let data = UserDefaults.standard.data(forKey: profilesKey),
+           let decoded = try? JSONDecoder().decode([MagpieGatewayProfile].self, from: data)
+        {
+            profiles = decoded
+        }
+        if let rawID = UserDefaults.standard.string(forKey: activeIDKey),
+           let uuid = UUID(uuidString: rawID),
+           profiles.contains(where: { $0.id == uuid })
+        {
+            activeProfileID = uuid
+        } else {
+            activeProfileID = profiles.first?.id
+        }
+    }
+
+    private func persistProfiles() {
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: profilesKey)
+        }
+        if let activeProfileID {
+            UserDefaults.standard.set(activeProfileID.uuidString, forKey: activeIDKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: activeIDKey)
+        }
+    }
+
+    @discardableResult
+    func saveProfile(
+        name: String,
+        baseURL: String,
+        apiKey: String,
+        useMTLS: Bool,
+        fallbackPort: Int? = 8443
+    ) throws -> MagpieGatewayProfile {
+        let normalized = MagpieGatewayProfile.normalizeBaseURL(baseURL)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = cleanName.isEmpty ? (URL(string: normalized)?.host ?? "Magpie") : cleanName
+        let cleanKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let profile: MagpieGatewayProfile
+        if let idx = profiles.firstIndex(where: { $0.baseURL.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            var updated = profiles[idx]
+            updated.name = finalName
+            updated.useMTLS = useMTLS
+            updated.fallbackPort = fallbackPort
+            profiles[idx] = updated
+            profile = updated
+        } else {
+            let created = MagpieGatewayProfile(
+                name: finalName,
+                baseURL: normalized,
+                useMTLS: useMTLS,
+                fallbackPort: fallbackPort
+            )
+            profiles.insert(created, at: 0)
+            profile = created
+        }
+
+        try MagpieKeychain.shared.saveKey(cleanKey, for: profile.id)
+        activeProfileID = profile.id
+        persistProfiles()
+        errorMessage = nil
+        return profile
+    }
+
+    func acceptInvite(_ invite: MagpieConnectInvite) async {
+        do {
+            _ = try saveProfile(
+                name: invite.name,
+                baseURL: invite.baseURL,
+                apiKey: invite.apiKey,
+                useMTLS: invite.useMTLS,
+                fallbackPort: invite.fallbackPort
+            )
+            incomingInvite = nil
+            await refreshAll()
+        } catch {
+            errorMessage = "保存配置失败：\(error.localizedDescription)"
+        }
+    }
+
+    func selectProfile(_ id: UUID) async {
+        guard profiles.contains(where: { $0.id == id }) else { return }
+        activeProfileID = id
+        persistProfiles()
+        snapshot = MagpieDashboardSnapshot()
+        providerTests = [:]
+        errorMessage = nil
+        await refreshAll()
+    }
+
+    func removeProfile(_ profile: MagpieGatewayProfile) {
+        MagpieKeychain.shared.deleteKey(for: profile.id)
+        profiles.removeAll { $0.id == profile.id }
+        if activeProfileID == profile.id {
+            activeProfileID = profiles.first?.id
+            snapshot = MagpieDashboardSnapshot()
+            providerTests = [:]
+        }
+        persistProfiles()
+    }
+
+    private func credentials() throws -> (MagpieGatewayProfile, String) {
+        guard let profile = activeProfile else {
+            throw MagpieClientError.invalidEndpoint
+        }
+        guard let key = MagpieKeychain.shared.loadKey(for: profile.id), !key.isEmpty else {
+            throw MagpieClientError.missingAPIKey
+        }
+        return (profile, key)
+    }
+
+    // MARK: - Full Dashboard Sync
+
+    func refreshAll(silent: Bool = false) async {
+        guard let (profile, key) = try? credentials() else {
+            if activeProfile != nil {
+                errorMessage = MagpieClientError.missingAPIKey.errorDescription
+            }
+            return
+        }
+        if !silent { isLoading = true }
+        defer { if !silent { isLoading = false } }
+
+        let start = Date()
+        let selectedPeriod = period
+
+        do {
+            async let providersTask = client.fetchProviders(profile: profile, apiKey: key)
+            async let quotasTask = client.fetchQuotas(profile: profile, apiKey: key, keptOnly: true)
+            async let accountsTask = client.fetchAccounts(profile: profile, apiKey: key)
+            async let usageTask = client.fetchUsage(profile: profile, apiKey: key, period: selectedPeriod)
+            async let requestsTask = client.fetchRequests(profile: profile, apiKey: key, period: selectedPeriod, limit: 50)
+            async let groupsTask = client.fetchRoutingGroups(profile: profile, apiKey: key)
+            async let keysTask = client.fetchGatewayKeys(profile: profile, apiKey: key)
+
+            let providersResp = try await providersTask
+            let quotas = (try? await quotasTask) ?? snapshot.quotas
+            let accounts = (try? await accountsTask) ?? snapshot.accounts
+            let usage = (try? await usageTask) ?? snapshot.usage
+            let reqs = (try? await requestsTask) ?? MagpieRequestsResponse(total: snapshot.totalRequests, rows: snapshot.requests)
+            let groups = (try? await groupsTask) ?? snapshot.routingGroups
+            let keys = (try? await keysTask) ?? snapshot.gatewayKeys
+
+            let elapsed = max(1, Int(Date().timeIntervalSince(start) * 1000))
+            snapshot = MagpieDashboardSnapshot(
+                quotas: quotas,
+                accounts: accounts,
+                usage: usage,
+                requests: reqs.rows,
+                totalRequests: reqs.total,
+                providers: providersResp.providers,
+                plugins: providersResp.plugins,
+                gateway: providersResp.gateway,
+                routingGroups: groups,
+                gatewayKeys: keys,
+                latencyMs: elapsed,
+                updatedAt: Date()
+            )
+            errorMessage = nil
+
+            if let idx = profiles.firstIndex(where: { $0.id == profile.id }) {
+                profiles[idx].lastConnectedAt = Date()
+                persistProfiles()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func changePeriod(_ newPeriod: MagpieUsagePeriod) async {
+        guard period != newPeriod else { return }
+        period = newPeriod
+        guard let (profile, key) = try? credentials() else { return }
+        do {
+            async let usageTask = client.fetchUsage(profile: profile, apiKey: key, period: newPeriod)
+            async let requestsTask = client.fetchRequests(profile: profile, apiKey: key, period: newPeriod, limit: 50)
+            let (usage, reqs) = try await (usageTask, requestsTask)
+            snapshot.usage = usage
+            snapshot.requests = reqs.rows
+            snapshot.totalRequests = reqs.total
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func forceRefreshQuotas() async {
+        guard let (profile, key) = try? credentials() else { return }
+        isRefreshingQuotas = true
+        defer { isRefreshingQuotas = false }
+        do {
+            snapshot.quotas = try await client.refreshQuotas(profile: profile, apiKey: key)
+            snapshot.accounts = (try? await client.fetchAccounts(profile: profile, apiKey: key)) ?? snapshot.accounts
+            snapshot.updatedAt = Date()
+            actionNotice = "额度已刷新"
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    // MARK: - Provider Control Actions
+
+    func toggleProvider(_ provider: MagpieProviderItem) async {
+        guard let (profile, key) = try? credentials() else { return }
+        busyProviderIDs.insert(provider.id)
+        defer { busyProviderIDs.remove(provider.id) }
+        do {
+            let resp = try await client.setProviderEnabled(
+                profile: profile,
+                apiKey: key,
+                providerID: provider.id,
+                enabled: !provider.isEnabled
+            )
+            snapshot.providers = resp.providers
+            snapshot.plugins = resp.plugins
+            snapshot.gateway = resp.gateway ?? snapshot.gateway
+            Haptics.selection()
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func testProvider(_ provider: MagpieProviderItem) async {
+        guard let (profile, key) = try? credentials() else { return }
+        testingProviders.insert(provider.id)
+        defer { testingProviders.remove(provider.id) }
+        do {
+            let results = try await client.testProvider(profile: profile, apiKey: key, providerID: provider.id)
+            providerTests[provider.id] = results
+            let okCount = results.filter(\.ok).count
+            Haptics.notify(okCount > 0 ? .success : .warning)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func refreshProviderModels(_ provider: MagpieProviderItem) async {
+        guard let (profile, key) = try? credentials() else { return }
+        busyProviderIDs.insert(provider.id)
+        defer { busyProviderIDs.remove(provider.id) }
+        do {
+            let resp = try await client.refreshProviderModels(profile: profile, apiKey: key, providerID: provider.id)
+            snapshot.providers = resp.providers
+            snapshot.gateway = resp.gateway ?? snapshot.gateway
+            actionNotice = "已刷新 \(provider.name) 模型列表"
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func updateProviderRouting(_ provider: MagpieProviderItem, routing: String) async {
+        guard let (profile, key) = try? credentials() else { return }
+        busyProviderIDs.insert(provider.id)
+        defer { busyProviderIDs.remove(provider.id) }
+        do {
+            let resp = try await client.setProviderRouting(
+                profile: profile,
+                apiKey: key,
+                providerID: provider.id,
+                routing: routing
+            )
+            snapshot.providers = resp.providers
+            Haptics.selection()
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    // MARK: - Routing Groups Control Actions
+
+    func toggleRoutingGroup(_ group: MagpieRoutingGroup) async {
+        guard let (profile, key) = try? credentials() else { return }
+        do {
+            snapshot.routingGroups = try await client.setRoutingGroupEnabled(
+                profile: profile,
+                apiKey: key,
+                groupID: group.id,
+                enabled: !group.isEnabled
+            )
+            Haptics.selection()
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    // MARK: - Gateway Keys Control Actions
+
+    func createGatewayKey(name: String) async {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let (profile, key) = try? credentials() else { return }
+        do {
+            let resp = try await client.addGatewayKey(profile: profile, apiKey: key, name: clean)
+            snapshot.gatewayKeys = resp.keys
+            if let secret = resp.secret, !secret.isEmpty {
+                newlyCreatedKeySecret = (clean, secret)
+            }
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func toggleGatewayKey(_ item: MagpieGatewayKeyItem) async {
+        guard let (profile, key) = try? credentials() else { return }
+        busyKeyIDs.insert(item.id)
+        defer { busyKeyIDs.remove(item.id) }
+        do {
+            snapshot.gatewayKeys = try await client.setGatewayKeyEnabled(
+                profile: profile,
+                apiKey: key,
+                keyID: item.id,
+                enabled: !item.isEnabled
+            )
+            Haptics.selection()
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func deleteGatewayKey(_ item: MagpieGatewayKeyItem) async {
+        guard let (profile, key) = try? credentials() else { return }
+        busyKeyIDs.insert(item.id)
+        defer { busyKeyIDs.remove(item.id) }
+        do {
+            snapshot.gatewayKeys = try await client.removeGatewayKey(profile: profile, apiKey: key, keyID: item.id)
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    // MARK: - Remote OAuth Sign-In
+
+    func startSignIn(agent: String) async {
+        guard let (profile, key) = try? credentials() else { return }
+        do {
+            activeSignIn = try await client.startSignIn(profile: profile, apiKey: key, agent: agent)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func pollActiveSignIn() async {
+        guard let current = activeSignIn, let (profile, key) = try? credentials() else { return }
+        do {
+            let updated = try await client.pollSignIn(profile: profile, apiKey: key, sessionID: current.id)
+            activeSignIn = updated
+            if updated.state == "done" || updated.state == "ok" || updated.state == "signed_in" {
+                await refreshAll(silent: true)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func submitSignInCallback(_ callbackURL: String) async {
+        guard let current = activeSignIn, let (profile, key) = try? credentials() else { return }
+        do {
+            let updated = try await client.submitSignInCallback(
+                profile: profile,
+                apiKey: key,
+                sessionID: current.id,
+                callbackURL: callbackURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            activeSignIn = updated
+            await refreshAll(silent: true)
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func cancelActiveSignIn() async {
+        guard let current = activeSignIn, let (profile, key) = try? credentials() else {
+            activeSignIn = nil
+            return
+        }
+        try? await client.cancelSignIn(profile: profile, apiKey: key, sessionID: current.id)
+        activeSignIn = nil
+    }
+}

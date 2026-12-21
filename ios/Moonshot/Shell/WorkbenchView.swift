@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WorkbenchView: View {
   @EnvironmentObject private var catalog: AppStore
+  @EnvironmentObject private var magpie: MagpieStore
   @EnvironmentObject private var center: TaskCenter
   private var store: AppStore { center.focusedStore ?? catalog }
   @ObservedObject var router: MoonshotRouter
@@ -53,6 +54,27 @@ struct WorkbenchView: View {
           }
         }
 
+        Section {
+          Button { router.selectedTab = .magpie } label: {
+            HStack(spacing: 10) {
+              moduleIcon(.magpie)
+              VStack(alignment: .leading, spacing: 3) {
+                Text("Magpie 额度与网关").font(.subheadline.weight(.medium))
+                Text(magpie.workbenchSummary)
+                  .font(.footnote)
+                  .foregroundStyle(.secondary)
+                  .lineLimit(2)
+              }
+              Spacer()
+              Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("workbench.magpie")
+        }
+
         if !board.targets.isEmpty {
           Section("我的主机") {
             ForEach(board.targets) { target in
@@ -78,6 +100,7 @@ struct WorkbenchView: View {
             Button(action: paste) { Label("粘贴配对或配置链接", systemImage: "doc.on.clipboard") }
             Button(action: router.addHost) { Label("添加 AI 主机", systemImage: "bubble.left.and.bubble.right") }
             Button(action: addTerminal) { Label("添加终端主机", systemImage: "terminal") }
+            Button { router.selectedTab = .magpie } label: { Label("打开 Magpie 网关", systemImage: "bird.fill") }
           } label: {
             Label("添加主机", systemImage: "plus")
           }
@@ -105,6 +128,7 @@ struct WorkbenchView: View {
       }
       .refreshable {
         if connected != nil { await store.refreshSessions() }
+        if magpie.isConfigured { await magpie.refreshAll(silent: true) }
       }
       .task(id: center.active && router.selectedTab == .hub && sheet == nil ? connected?.id : nil) {
         guard center.active, router.selectedTab == .hub, sheet == nil, let id = connected?.id else { return }
@@ -275,7 +299,7 @@ struct WorkbenchView: View {
   }
 
   private func paste() {
-    router.routePastedText(UIPasteboard.general.string ?? "", redlander: catalog, bluelanderLinks: links)
+    router.routePastedText(UIPasteboard.general.string ?? "", redlander: catalog, bluelanderLinks: links, magpie: magpie)
   }
 
   private func open(_ target: WorkbenchTarget) {

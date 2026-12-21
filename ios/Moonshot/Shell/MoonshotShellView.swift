@@ -3,6 +3,7 @@ import SwiftUI
 struct MoonshotShellView: View {
   @ObservedObject var router: MoonshotRouter
   @ObservedObject var redlander: AppStore
+  @ObservedObject var magpie: MagpieStore
   @ObservedObject var center: TaskCenter
   @ObservedObject private var alerts = TaskAlerts.shared
   let bluelanderEnrollment: EnrollmentStatus
@@ -31,6 +32,9 @@ struct MoonshotShellView: View {
         path: $router.terminalPath
       )
       .moonshotTab(.bluelander)
+
+      MagpieRootView(router: router)
+        .moonshotTab(.magpie)
     }
     .overlay {
       if !center.floating.isEmpty {
@@ -60,6 +64,7 @@ struct MoonshotShellView: View {
     }
     .environmentObject(router)
     .environmentObject(redlander)
+    .environmentObject(magpie)
     .environmentObject(center)
     .onChange(of: router.selectedTab) { _, _ in router.drawer = nil }
     .onChange(of: redlander.hosts, initial: true) { _, _ in

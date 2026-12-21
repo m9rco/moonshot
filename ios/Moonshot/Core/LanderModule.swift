@@ -75,6 +75,7 @@ enum MoonshotTab: String, CaseIterable, Identifiable, Hashable {
   case tasks
   case redlander
   case bluelander
+  case magpie
 
   var id: String { rawValue }
 
@@ -84,6 +85,7 @@ enum MoonshotTab: String, CaseIterable, Identifiable, Hashable {
     case .tasks: return "任务中心"
     case .redlander: return "AI 会话"
     case .bluelander: return "终端"
+    case .magpie: return "Magpie"
     }
   }
 
@@ -93,6 +95,7 @@ enum MoonshotTab: String, CaseIterable, Identifiable, Hashable {
     case .bluelander: return "terminal.fill"
     case .hub: return "square.grid.2x2.fill"
     case .tasks: return "checklist"
+    case .magpie: return "bird.fill"
     }
   }
 
@@ -105,6 +108,10 @@ enum MoonshotTab: String, CaseIterable, Identifiable, Hashable {
     case .bluelander: return Color(uiColor: UIColor { traits in
       traits.userInterfaceStyle == .dark ? LanderPalette.bluelander.uiHighlight
         : UIColor(red: 0.02, green: 0.40, blue: 0.64, alpha: 1)
+    })
+    case .magpie: return Color(uiColor: UIColor { traits in
+      traits.userInterfaceStyle == .dark ? LanderPalette.amberlander.uiHighlight
+        : UIColor(red: 0.71, green: 0.33, blue: 0.04, alpha: 1)
     })
     case .hub: return Color(uiColor: .systemIndigo)
     case .tasks: return Color(uiColor: .systemIndigo)
@@ -160,6 +167,18 @@ enum LanderRegistry {
       palette: .bluelander,
       tab: .bluelander,
       urlSchemes: ["tmuxlink", "moonshot"],
+      availability: .active
+    ),
+    LanderDescriptor(
+      id: "magpie",
+      name: "Magpie",
+      colorTag: "Amber · #F59E0B",
+      subtitle: "AI Gateway & Quota Control",
+      summary: "复用 mTLS 设备证书接入 Magpie 网关，实时查看账号额度与用量 Dashboard，并远程启停渠道、测速、管理密钥与发起 OAuth 登录。",
+      iconName: "bird.fill",
+      palette: .amberlander,
+      tab: .magpie,
+      urlSchemes: ["magpie", "moonshot"],
       availability: .active
     ),
     LanderDescriptor(

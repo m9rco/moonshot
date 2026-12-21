@@ -60,6 +60,7 @@ final class MoonshotRouter: ObservableObject {
     case "moonshot.tasks": showTasks()
     case "moonshot.ai": selectedTab = .redlander
     case "moonshot.terminal": selectedTab = .bluelander
+    case "moonshot.magpie": selectedTab = .magpie
     default: return false
     }
     return true
@@ -68,6 +69,7 @@ final class MoonshotRouter: ObservableObject {
   enum RouteDecision: Equatable {
     case redlander(URL)
     case bluelander(URL)
+    case magpie(URL)
     case selectTab(MoonshotTab)
     case unsupported(String)
   }
@@ -91,6 +93,9 @@ final class MoonshotRouter: ObservableObject {
     case "tmuxlink", "redlander":
       guard path.isEmpty || path == "/" else { return invalid }
       tab = scheme == "redlander" ? .redlander : .bluelander
+    case "magpie":
+      guard MagpieConnectInvite.parse(url.absoluteString) != nil else { return invalid }
+      return .magpie(url)
     case "moonshot":
       switch host {
       case "pair":
@@ -105,6 +110,12 @@ final class MoonshotRouter: ObservableObject {
       case "hub", "landers", "":
         guard (path.isEmpty || path == "/"), parts.query == nil else { return invalid }
         return .selectTab(.hub)
+      case "magpie":
+        if (path.isEmpty || path == "/"), parts.query == nil {
+          return .selectTab(.magpie)
+        }
+        guard MagpieConnectInvite.parse(url.absoluteString) != nil else { return invalid }
+        return .magpie(url)
       case "redlander", "red", "bluelander", "blue", "tmux", "tmuxlink":
         tab = ["redlander", "red"].contains(host) ? .redlander : .bluelander
         if path.isEmpty || path == "/" {
@@ -125,7 +136,7 @@ final class MoonshotRouter: ObservableObject {
     return isAI ? .redlander(target) : .bluelander(target)
   }
 
-  func route(_ url: URL, redlander: AppStore, bluelanderLinks: ClientImportLinks) {
+  func route(_ url: URL, redlander: AppStore, bluelanderLinks: ClientImportLinks, magpie: MagpieStore? = nil) {
     drawer = nil
     switch Self.classify(url) {
     case .redlander(let target):
@@ -138,6 +149,13 @@ final class MoonshotRouter: ObservableObject {
     case .bluelander(let target):
       selectedTab = .bluelander
       bluelanderLinks.open(target)
+    case .magpie(let target):
+      guard let invite = MagpieConnectInvite.parse(target.absoluteString) else {
+        bannerMessage = "Magpie 配置链接无效，请检查后重试。"
+        return
+      }
+      selectedTab = .magpie
+      magpie?.incomingInvite = invite
     case .selectTab(.tasks): showTasks()
     case .selectTab(let tab):
       selectedTab = tab
@@ -146,16 +164,16 @@ final class MoonshotRouter: ObservableObject {
     }
   }
 
-  func routePastedText(_ raw: String, redlander: AppStore, bluelanderLinks: ClientImportLinks) {
+  func routePastedText(_ raw: String, redlander: AppStore, bluelanderLinks: ClientImportLinks, magpie: MagpieStore? = nil) {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       bannerMessage = "剪贴板为空，请先复制配对或导入链接。"
       return
     }
     if let url = URL(string: trimmed), url.scheme != nil {
-      route(url, redlander: redlander, bluelanderLinks: bluelanderLinks)
+      route(url, redlander: redlander, bluelanderLinks: bluelanderLinks, magpie: magpie)
       return
     }
-    bannerMessage = "请粘贴 redlander://、tmuxlink:// 或 moonshot:// 格式的配对或配置链接。"
+    bannerMessage = "请粘贴 redlander://、tmuxlink://、magpie:// 或 moonshot:// 格式的配对或配置链接。"
   }
 }

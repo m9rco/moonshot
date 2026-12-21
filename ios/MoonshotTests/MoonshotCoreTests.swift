@@ -4,10 +4,11 @@ import XCTest
 @MainActor
 final class MoonshotCoreTests: XCTestCase {
   func testLanderRegistryExposesActiveAndExtensibleLanders() {
-    XCTAssertEqual(LanderRegistry.active.map(\.id), ["redlander", "bluelander"])
+    XCTAssertEqual(LanderRegistry.active.map(\.id), ["redlander", "bluelander", "magpie"])
     XCTAssertGreaterThanOrEqual(LanderRegistry.planned.count, 3)
     XCTAssertEqual(LanderRegistry.descriptor(for: "redlander")?.palette.primaryHex, "#E14B32")
     XCTAssertEqual(LanderRegistry.descriptor(for: "bluelander")?.palette.primaryHex, "#0EA5E9")
+    XCTAssertEqual(LanderRegistry.descriptor(for: "magpie")?.palette.primaryHex, "#F59E0B")
     XCTAssertNotEqual(LanderPalette.redlander.primaryHex, LanderPalette.bluelander.primaryHex)
   }
 
@@ -20,6 +21,12 @@ final class MoonshotCoreTests: XCTestCase {
 
     let moonshotBlueTab = try XCTUnwrap(URL(string: "moonshot://bluelander"))
     XCTAssertEqual(MoonshotRouter.classify(moonshotBlueTab), .selectTab(.bluelander))
+
+    let moonshotMagpieTab = try XCTUnwrap(URL(string: "moonshot://magpie"))
+    XCTAssertEqual(MoonshotRouter.classify(moonshotMagpieTab), .selectTab(.magpie))
+
+    let moonshotMagpieConnect = try XCTUnwrap(URL(string: "moonshot://magpie/connect?url=https%3A%2F%2Fcenter.example.com%2Fmagpie-api&key=sk-magpie-sample-12345678&name=Main%20Magpie&mtls=1"))
+    XCTAssertEqual(MoonshotRouter.classify(moonshotMagpieConnect), .magpie(moonshotMagpieConnect))
 
     let moonshotRedPair = try XCTUnwrap(URL(string: "moonshot://redlander/pair?host=center.example.com&code=xyz"))
     if case .redlander(let rewritten) = MoonshotRouter.classify(moonshotRedPair) {

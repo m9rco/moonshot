@@ -5,6 +5,7 @@ import UserNotifications
 @main
 final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
   static let catalog = AppStore()
+  static let magpie = MagpieStore()
 
   func application(
     _ app: UIApplication,
@@ -47,6 +48,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private let router = MoonshotRouter()
   private let redlander = MoonshotAppDelegate.catalog
+  private let magpie = MoonshotAppDelegate.magpie
   private let center = TaskCenter.shared
   private let bluelanderActivity = WorkspaceActivity()
   private let bluelanderEnrollment = EnrollmentStatus()
@@ -59,7 +61,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
   func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
     for context in contexts {
-      router.route(context.url, redlander: redlander, bluelanderLinks: bluelanderLinks)
+      router.route(context.url, redlander: redlander, bluelanderLinks: bluelanderLinks, magpie: magpie)
     }
   }
 
@@ -69,6 +71,9 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
     redlander.refreshDeviceIdentityAndBootstrap()
     center.synchronize(with: redlander)
     center.foreground(true)
+    if magpie.isConfigured {
+      Task { await magpie.refreshAll(silent: true) }
+    }
   }
 
   func sceneWillResignActive(_ scene: UIScene) {
@@ -103,12 +108,13 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
       router.openShortcut(shortcut.type)
     }
     for context in connectionOptions.urlContexts {
-      router.route(context.url, redlander: redlander, bluelanderLinks: bluelanderLinks)
+      router.route(context.url, redlander: redlander, bluelanderLinks: bluelanderLinks, magpie: magpie)
     }
     let window = UIWindow(windowScene: windowScene)
     let shell = MoonshotShellView(
       router: router,
       redlander: redlander,
+      magpie: magpie,
       center: center,
       bluelanderEnrollment: bluelanderEnrollment,
       bluelanderLinks: bluelanderLinks,
