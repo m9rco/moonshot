@@ -56,6 +56,7 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   @Published private(set) var denied = false
   @Published private(set) var errorMessage: String?
   @Published var destination: TaskDestination?
+  @Published var openRadarRequested = false
   var wantsTaskCenter: Bool { destination != nil }
 
   init(defaults: UserDefaults = .standard, removeRequests: @escaping ([String]) -> Void = { ids in
@@ -181,6 +182,10 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   }
 
   func receive(category: String, action: String, identifier: String = "") {
+    if category == RadarStore.notificationCategory, action == UNNotificationDefaultActionIdentifier {
+      openRadarRequested = true
+      return
+    }
     guard category == Self.category, action == UNNotificationDefaultActionIdentifier else { return }
     let parts = identifier.split(separator: ".")
     guard parts.count == 2, let token = UUID(uuidString: String(parts[0])),
@@ -207,7 +212,10 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   }
 
   func presentation(for category: String) -> UNNotificationPresentationOptions {
-    enabled && category == Self.category ? [.banner, .list, .sound] : []
+    if category == RadarStore.notificationCategory {
+      return [.banner, .list, .sound]
+    }
+    return enabled && category == Self.category ? [.banner, .list, .sound] : []
   }
 }
 

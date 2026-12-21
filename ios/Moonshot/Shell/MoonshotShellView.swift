@@ -4,6 +4,7 @@ struct MoonshotShellView: View {
   @ObservedObject var router: MoonshotRouter
   @ObservedObject var redlander: AppStore
   @ObservedObject var magpie: MagpieStore
+  @ObservedObject var radar: RadarStore
   @ObservedObject var center: TaskCenter
   @ObservedObject private var alerts = TaskAlerts.shared
   let bluelanderEnrollment: EnrollmentStatus
@@ -65,6 +66,7 @@ struct MoonshotShellView: View {
     .environmentObject(router)
     .environmentObject(redlander)
     .environmentObject(magpie)
+    .environmentObject(radar)
     .environmentObject(center)
     .onChange(of: router.selectedTab) { _, _ in router.drawer = nil }
     .onChange(of: redlander.hosts, initial: true) { _, _ in
@@ -80,6 +82,12 @@ struct MoonshotShellView: View {
       if let requested {
         router.showTasks(requested)
         alerts.destination = nil
+      }
+    }
+    .onChange(of: alerts.openRadarRequested, initial: true) { _, requested in
+      if requested {
+        router.openRadar()
+        alerts.openRadarRequested = false
       }
     }
     .onChange(of: alerts.enabled) { _, _ in center.saveCheckpoint() }

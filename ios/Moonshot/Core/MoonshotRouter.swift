@@ -21,6 +21,7 @@ final class MoonshotRouter: ObservableObject {
   @Published var aiPath = NavigationPath()
   @Published var terminalPath: [ClientProfile] = []
   @Published var showPairSheet = false
+  @Published var showRadar = false
   @Published var bannerMessage: String?
   @Published var taskDestination: TaskDestination?
   @Published var taskConversation: HostConversation?
@@ -31,6 +32,12 @@ final class MoonshotRouter: ObservableObject {
     drawer = nil
     taskDestination = destination
     selectedTab = .tasks
+  }
+
+  func openRadar() {
+    drawer = nil
+    selectedTab = .hub
+    showRadar = true
   }
 
   func open(_ host: HostProfile, session: AgentSession? = nil, restoring: Bool = false) {
@@ -61,6 +68,7 @@ final class MoonshotRouter: ObservableObject {
     case "moonshot.ai": selectedTab = .redlander
     case "moonshot.terminal": selectedTab = .bluelander
     case "moonshot.magpie": selectedTab = .magpie
+    case "moonshot.radar": openRadar()
     default: return false
     }
     return true
@@ -70,6 +78,7 @@ final class MoonshotRouter: ObservableObject {
     case redlander(URL)
     case bluelander(URL)
     case magpie(URL)
+    case openRadar
     case selectTab(MoonshotTab)
     case unsupported(String)
   }
@@ -107,6 +116,9 @@ final class MoonshotRouter: ObservableObject {
       case "tasks":
         guard (path.isEmpty || path == "/"), parts.query == nil else { return invalid }
         return .selectTab(.tasks)
+      case "radar":
+        guard (path.isEmpty || path == "/"), parts.query == nil else { return invalid }
+        return .openRadar
       case "hub", "landers", "":
         guard (path.isEmpty || path == "/"), parts.query == nil else { return invalid }
         return .selectTab(.hub)
@@ -157,6 +169,7 @@ final class MoonshotRouter: ObservableObject {
       selectedTab = .magpie
       magpie?.incomingInvite = invite
     case .selectTab(.tasks): showTasks()
+    case .openRadar: openRadar()
     case .selectTab(let tab):
       selectedTab = tab
     case .unsupported(let reason):

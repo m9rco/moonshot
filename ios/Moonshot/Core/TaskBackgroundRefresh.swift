@@ -23,8 +23,14 @@ final class TaskBackgroundRefresh {
     return TaskCenter.shared.monitored
   }
 
+  private var radarEligible: Bool {
+    MoonshotAppDelegate.radar.remindersEnabled && MoonshotAppDelegate.magpie.isConfigured
+      && UIApplication.shared.applicationState == .background
+      && UIApplication.shared.backgroundRefreshStatus == .available
+  }
+
   func schedule() {
-    guard registered, !eligibleHosts.isEmpty else { cancel(); return }
+    guard registered, (!eligibleHosts.isEmpty || radarEligible) else { cancel(); return }
     let request = BGAppRefreshTaskRequest(identifier: Self.identifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
     // Submission is best effort. A rejection must not trigger a retry loop.
@@ -42,15 +48,27 @@ final class TaskBackgroundRefresh {
       Task { @MainActor in self?.expire(id) }
     }
     run(id: id) {
-      guard !self.eligibleHosts.isEmpty else { return false }
-      await TaskAlerts.shared.refreshPermission()
       let hosts = self.eligibleHosts
-      guard !Task.isCancelled, !hosts.isEmpty else { return false }
+      let checkRadar = self.radarEligible
+      guard !hosts.isEmpty || checkRadar else { return false }
       self.schedule()
-      let results = await Self.snapshots(for: hosts) { await Self.read($0) }
-      guard !Task.isCancelled, self.eligibleHosts == hosts else { return false }
-      await TaskCenter.shared.receiveBackground(results, attempted: hosts)
-      return !results.isEmpty
+      var didWork = false
+      if !hosts.isEmpty {
+        await TaskAlerts.shared.refreshPermission()
+        let activeHosts = self.eligibleHosts
+        if !Task.isCancelled, !activeHosts.isEmpty {
+          let results = await Self.snapshots(for: activeHosts) { await Self.read($0) }
+          if !Task.isCancelled, self.eligibleHosts == activeHosts {
+            await TaskCenter.shared.receiveBackground(results, attempted: activeHosts)
+            didWork = didWork || !results.isEmpty
+          }
+        }
+      }
+      if checkRadar, !Task.isCancelled {
+        let radarOK = await MoonshotAppDelegate.radar.checkForNewEditionInBackground(using: MoonshotAppDelegate.magpie)
+        didWork = didWork || radarOK
+      }
+      return didWork
     } complete: { success in
       task.setTaskCompleted(success: success)
     }

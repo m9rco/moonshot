@@ -3,6 +3,7 @@ import SwiftUI
 struct WorkbenchView: View {
   @EnvironmentObject private var catalog: AppStore
   @EnvironmentObject private var magpie: MagpieStore
+  @EnvironmentObject private var radar: RadarStore
   @EnvironmentObject private var center: TaskCenter
   private var store: AppStore { center.focusedStore ?? catalog }
   @ObservedObject var router: MoonshotRouter
@@ -52,6 +53,57 @@ struct WorkbenchView: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("workbench.tasks")
           }
+        }
+
+        Section {
+          Button { router.showRadar = true } label: {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack(spacing: 10) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                  .font(.subheadline.weight(.medium))
+                  .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                  .foregroundStyle(Color(uiColor: .systemIndigo))
+                  .frame(width: 32, height: 32)
+                  .background(Color(uiColor: .systemIndigo).opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+                  .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                  HStack(spacing: 6) {
+                    Text("AI 视野 · 早晚报").font(.subheadline.weight(.medium))
+                    if radar.hasUnreadEdition {
+                      Text("新")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.red.opacity(0.15), in: Capsule())
+                        .foregroundStyle(.red)
+                    } else if let latest = radar.status?.latestEdition ?? radar.editions.first {
+                      Text(latest.slotLabel)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color(uiColor: .systemIndigo).opacity(0.13), in: Capsule())
+                        .foregroundStyle(Color(uiColor: .systemIndigo))
+                    }
+                  }
+                  Text(radar.workbenchHeadline)
+                    .font(.footnote)
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(2)
+                  Text(radar.workbenchMeta)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+              }
+            }
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("workbench.radar")
         }
 
         Section {
@@ -134,6 +186,9 @@ struct WorkbenchView: View {
       .navigationTitle("Moonshot")
       .navigationBarTitleDisplayMode(.inline)
       .font(.subheadline)
+      .navigationDestination(isPresented: $router.showRadar) {
+        RadarRootView()
+      }
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           Button { sheet = .identity } label: {
@@ -147,6 +202,7 @@ struct WorkbenchView: View {
             Button(action: router.addHost) { Label("添加 AI 主机", systemImage: "bubble.left.and.bubble.right") }
             Button(action: addTerminal) { Label("添加终端主机", systemImage: "terminal") }
             Button { router.selectedTab = .magpie } label: { Label("打开 Magpie 网关", systemImage: "bird.fill") }
+            Button { router.showRadar = true } label: { Label("打开 AI 视野早晚报", systemImage: "dot.radiowaves.left.and.right") }
           } label: {
             Label("添加主机", systemImage: "plus")
           }
@@ -174,11 +230,19 @@ struct WorkbenchView: View {
       }
       .refreshable {
         if connected != nil { await store.refreshSessions() }
-        if magpie.isConfigured { await magpie.refreshAll(silent: true) }
+        if magpie.isConfigured {
+          await magpie.refreshAll(silent: true)
+          await radar.refreshAll(using: magpie, silent: true)
+        }
       }
       .task(id: router.selectedTab == .hub ? magpie.activeProfile?.id : nil) {
-        guard router.selectedTab == .hub, magpie.isConfigured, magpie.snapshot.updatedAt == nil else { return }
-        await magpie.refreshAll(silent: true)
+        guard router.selectedTab == .hub, magpie.isConfigured else { return }
+        if magpie.snapshot.updatedAt == nil {
+          await magpie.refreshAll(silent: true)
+        }
+        if radar.status == nil {
+          await radar.refreshAll(using: magpie, silent: true)
+        }
       }
       .task(id: center.active && router.selectedTab == .hub && sheet == nil ? connected?.id : nil) {
         guard center.active, router.selectedTab == .hub, sheet == nil, let id = connected?.id else { return }

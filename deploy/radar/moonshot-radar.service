@@ -1,0 +1,20 @@
+[Unit]
+Description=Moonshot Radar AI & Tech Daily Briefing Daemon
+After=network-online.target magpie.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/moonshot-radar
+Environment=PYTHONUNBUFFERED=1
+Environment=RADAR_HOST=127.0.0.1
+Environment=RADAR_PORT=3435
+Environment=RADAR_DATA_DIR=/opt/moonshot-radar/data
+Environment=MAGPIE_BASE_URL=http://127.0.0.1:3425
+Environment=RADAR_API_KEY_FILE=/home/ubuntu/.config/magpie/moonshot-key
+ExecStart=/usr/bin/python3 /opt/moonshot-radar/radar_server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

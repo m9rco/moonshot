@@ -6,6 +6,7 @@ import UserNotifications
 final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
   static let catalog = AppStore()
   static let magpie = MagpieStore()
+  static let radar = RadarStore()
 
   func application(
     _ app: UIApplication,
@@ -49,6 +50,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   private let router = MoonshotRouter()
   private let redlander = MoonshotAppDelegate.catalog
   private let magpie = MoonshotAppDelegate.magpie
+  private let radar = MoonshotAppDelegate.radar
   private let center = TaskCenter.shared
   private let bluelanderActivity = WorkspaceActivity()
   private let bluelanderEnrollment = EnrollmentStatus()
@@ -72,7 +74,10 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
     center.synchronize(with: redlander)
     center.foreground(true)
     if magpie.isConfigured {
-      Task { await magpie.refreshAll(silent: true) }
+      Task {
+        await magpie.refreshAll(silent: true)
+        await radar.refreshAll(using: magpie, silent: true)
+      }
     }
   }
 
@@ -115,6 +120,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
       router: router,
       redlander: redlander,
       magpie: magpie,
+      radar: radar,
       center: center,
       bluelanderEnrollment: bluelanderEnrollment,
       bluelanderLinks: bluelanderLinks,
