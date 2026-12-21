@@ -94,7 +94,7 @@ final class TaskIslandTests: XCTestCase {
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     var requests = [UNNotificationRequest]()
-    let alerts = TaskAlerts(defaults: defaults) { requests.append($0) }
+    let alerts = TaskAlerts(defaults: defaults, removeRequests: { _ in }) { requests.append($0) }
     await alerts.setEnabled(true) { true }
     let a = host("office"), b = host("home")
     let catalog = AppStore(prepareDevice: false)
@@ -124,5 +124,39 @@ final class TaskIslandTests: XCTestCase {
     await next.receiveBackground([a.id: [row(.error)]], attempted: selected)
     XCTAssertEqual(requests.count, 1)
     XCTAssertTrue(next.history.notices.isEmpty)
+  }
+
+  func testBackgroundFetchDoesNotReviveDeletedFailure() async throws {
+    let suite = "TaskBackground.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var delivered = 0
+    let alerts = TaskAlerts(defaults: defaults, removeRequests: { _ in }) { _ in delivered += 1 }
+    await alerts.setEnabled(true) { true }
+    let office = host("office")
+    let catalog = AppStore(prepareDevice: false)
+    catalog.hosts = [office]
+    let center = TaskCenter(defaults: defaults, alerts: alerts)
+    center.synchronize(with: catalog)
+    center.setSelection([office.id])
+    let worker = try XCTUnwrap(center.worker(office.id))
+    worker.activeHost = office
+    worker.connectionState = .connected(latencyMs: 1, route: .lan("test"))
+    let failure = row(.error)
+    await worker.updateSessionList(archived: false) { _ in [failure] }
+    await center.receiveBackground([office.id: [failure]], attempted: [office])
+    let target = try XCTUnwrap(center.rows.first)
+    XCTAssertTrue(center.deleteFailure(target))
+    let next = TaskCenter(defaults: defaults, alerts: alerts)
+    next.synchronize(with: catalog)
+    for snapshot in [[], [failure]] {
+      await next.receiveBackground([office.id: snapshot], attempted: [office])
+    }
+    XCTAssertEqual(delivered, 0)
+    XCTAssertEqual(next.history.activity(for: next.selected)?.failures, 0)
+    await next.receiveBackground([office.id: [row(.running)]], attempted: [office])
+    await next.receiveBackground([office.id: [failure]], attempted: [office])
+    XCTAssertEqual(delivered, 1)
+    XCTAssertEqual(next.history.activity(for: next.selected)?.failures, 1)
   }
 }

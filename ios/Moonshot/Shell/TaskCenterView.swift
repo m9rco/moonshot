@@ -11,6 +11,7 @@ struct TaskCenterView: View {
   @State private var settings = false
   @State private var activity = false
   @State private var review: HostTask?
+  @State private var deleting: HostTask?
 
   private var hosts: [HostProfile] { center.monitored.filter { hostFilter == nil || $0.id == hostFilter } }
 
@@ -69,6 +70,7 @@ struct TaskCenterView: View {
         }
       }
       .sheet(isPresented: $settings) { TaskCenterSettings(router: router) }
+      .modifier(FailureDeletion(target: $deleting))
       .sheet(isPresented: $activity) {
         TaskActivityView { row in
           activity = false
@@ -174,6 +176,17 @@ struct TaskCenterView: View {
               } label: { HostTaskRow(row: row) }
               .buttonStyle(.plain)
               .accessibilityIdentifier("tasks.item.\(row.host.id).\(row.session.sessionListID)")
+              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if row.scope == .failures {
+                  Button {
+                    deleting = row
+                  } label: {
+                    Label("删除", systemImage: "trash")
+                  }
+                  .tint(.red)
+                  .accessibilityIdentifier("tasks.failure.delete")
+                }
+              }
             }
           } header: {
             Text("\(section.heading) · \(items.count)")
@@ -275,6 +288,31 @@ struct TaskCenterView: View {
     }
     center.focus(current.id)
     router.taskConversation = HostConversation(hostID: current.id, session: item)
+  }
+}
+
+struct FailureDeletion: ViewModifier {
+  @EnvironmentObject private var center: TaskCenter
+  @Binding var target: HostTask?
+  var onDeleted: () -> Void = {}
+  @State private var stale = false
+
+  func body(content: Content) -> some View {
+    let presented = Binding(get: { target != nil }, set: { if !$0 { target = nil } })
+    content
+      .alert("删除这条异常任务？", isPresented: presented, presenting: target) { row in
+        Button("取消", role: .cancel) {}
+        Button("删除", role: .destructive) {
+          if center.deleteFailure(row) { onDeleted() }
+          else { stale = true }
+        }
+        .accessibilityIdentifier("tasks.failure.confirm")
+      } message: { row in
+        Text("\(row.host.name) · \(row.session.title)\n仅删除本机任务中心的这次异常记录。原会话和文件会保留。")
+      }
+      .alert("任务状态已变化，未删除", isPresented: $stale) {
+        Button("知道了", role: .cancel) {}
+      }
   }
 }
 

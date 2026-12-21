@@ -46,6 +46,7 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
     didSet { defaults.set(try? JSONEncoder().encode(targets), forKey: Self.targetKey) }
   }
   private let deliver: (UNNotificationRequest) async throws -> Void
+  private let removeRequests: ([String]) -> Void
   private var delivery: Task<Void, Never>?
 
   @Published private(set) var enabled: Bool {
@@ -57,11 +58,16 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   @Published var destination: TaskDestination?
   var wantsTaskCenter: Bool { destination != nil }
 
-  init(defaults: UserDefaults = .standard, deliver: @escaping (UNNotificationRequest) async throws -> Void = {
+  init(defaults: UserDefaults = .standard, removeRequests: @escaping ([String]) -> Void = { ids in
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: ids)
+    center.removeDeliveredNotifications(withIdentifiers: ids)
+  }, deliver: @escaping (UNNotificationRequest) async throws -> Void = {
     try await UNUserNotificationCenter.current().add($0)
   }) {
     self.defaults = defaults
     self.deliver = deliver
+    self.removeRequests = removeRequests
     targets = defaults.data(forKey: Self.targetKey).flatMap {
       try? JSONDecoder().decode([String: Set<String>].self, from: $0)
     } ?? [:]
@@ -124,9 +130,13 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
     let previous = delivery
     delivery = Task {
       await previous?.value
-      guard enabled, targets[request.identifier] == keys else { return }
+      guard enabled, let remaining = targets[request.identifier], remaining.isSubset(of: keys) else { return }
       do {
-        try await deliver(request)
+        // One failure may have been cleared while this batch waited for delivery.
+        let current = remaining == keys ? request :
+          self.request(hostID: event.hostID, kind: event.kind, count: remaining.count)
+        guard let current else { return }
+        try await deliver(current)
         if targets[request.identifier] == nil { clear([request.identifier]) }
       } catch {
         errorMessage = "系统通知发送失败，请在任务中心查看更新。"
@@ -145,6 +155,14 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
     clear(TaskAlertKind.allCases.map { "\(token.uuidString).\($0.rawValue)" })
   }
 
+  func removeFailure(_ key: HostTaskID) {
+    guard let token = tokens[key.hostID] else { return }
+    let id = "\(token.uuidString).\(TaskAlertKind.failure.rawValue)"
+    guard var remaining = targets[id], remaining.remove(key.fingerprint) != nil else { return }
+    if remaining.isEmpty { clear([id]) }
+    else { targets[id] = remaining }
+  }
+
   func reconcile(_ hostID: UUID, scopes: [String: TaskScope]) {
     guard let token = tokens[hostID] else { return }
     let resolved = TaskAlertKind.allCases.compactMap { kind -> String? in
@@ -159,9 +177,7 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   private func clear(_ ids: [String]) {
     guard !ids.isEmpty else { return }
     targets = targets.filter { !ids.contains($0.key) }
-    let center = UNUserNotificationCenter.current()
-    center.removePendingNotificationRequests(withIdentifiers: ids)
-    center.removeDeliveredNotifications(withIdentifiers: ids)
+    removeRequests(ids)
   }
 
   func receive(category: String, action: String, identifier: String = "") {

@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2813%29-e94b28" alt="App 0.2.1 (13)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2814%29-e94b28" alt="App 0.2.1 (14)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
@@ -54,7 +54,7 @@
 | 页面 | 可以做什么 |
 | --- | --- |
 | **工作台** | 粘贴配对链接，置顶常用主机，查看当前项目的 Git 变更和文件。 |
-| **任务中心** | 自选多台主机，按主机、项目和任务筛选，集中处理待回复事项、异常和最近结果。 |
+| **任务中心** | 按主机和项目筛选，统一处理审批、异常和结果。左滑删除本次异常，保留主机原会话。 |
 | **AI 会话** | 选择工作区新建任务，直接回答 Antigravity 的单选和多选题。支持拖动迁移、整目录归档和浮窗切换。 |
 | **终端** | 通过 SSH 接入 tmux，查找、新建和切换会话。终端使用独立的连接配置。 |
 

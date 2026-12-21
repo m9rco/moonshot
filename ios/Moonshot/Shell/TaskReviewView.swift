@@ -13,6 +13,7 @@ struct TaskReviewView: View {
   @State private var draft = ""
   @State private var answers = QuestionDraft()
   @State private var confirming = false
+  @State private var deleting: HostTask?
   @State private var feedback: String?
   @State private var sent = false
 
@@ -68,13 +69,22 @@ struct TaskReviewView: View {
               .foregroundStyle(sent ? Color.green : .orange)
           }
         }
-        if connected && !insideConversation {
+        if !insideConversation {
           Section {
-            Button { open(detail?.session ?? row.session) } label: {
-              Label("打开原会话", systemImage: "bubble.left.and.bubble.right")
+            if connected {
+              Button { open(detail?.session ?? row.session) } label: {
+                Label("打开原会话", systemImage: "bubble.left.and.bubble.right")
+              }
+              .disabled(sending)
+              .accessibilityIdentifier("tasks.open")
             }
-            .disabled(sending)
-            .accessibilityIdentifier("tasks.open")
+            if row.scope == .failures && (detail?.session.status ?? .error) == .error {
+              Button(role: .destructive) { deleting = row } label: {
+                Label("删除异常任务", systemImage: "trash")
+              }
+              .disabled(loading || sending)
+              .accessibilityIdentifier("tasks.failure.detailDelete")
+            }
           }
         }
       }
@@ -94,6 +104,7 @@ struct TaskReviewView: View {
       }
       .scrollDismissesKeyboard(.interactively)
       .interactiveDismissDisabled(sending)
+      .modifier(FailureDeletion(target: $deleting, onDeleted: { dismiss() }))
       .task(id: connected) {
         if connected { await load() } else { detail = nil; confirming = false; draft = ""; answers = QuestionDraft() }
       }

@@ -50,4 +50,38 @@ final class TaskAlertsTests: XCTestCase {
     alerts.receive(category: category, action: UNNotificationDefaultActionIdentifier)
     XCTAssertTrue(alerts.wantsTaskCenter)
   }
+
+  func testRemovingOneFailurePreservesTheOtherNotificationTarget() async throws {
+    let suite = "TaskAlertsTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var deliveries: [UNNotificationRequest] = []
+    var removed: [String] = []
+    let alerts = TaskAlerts(defaults: defaults, removeRequests: { removed += $0 }) { deliveries.append($0) }
+    await alerts.setEnabled(true) { true }
+    let hostID = UUID()
+    func failure(_ id: String) -> TaskNotice {
+      let session = AgentSession(id: id, agent: .codex, title: id, preview: "", cwd: "/work",
+                                 status: .error, model: nil, updatedAtMs: 1, messageCount: 1,
+                                 controllable: true, controlHint: nil)
+      return TaskNotice(hostID: hostID, key: HostTaskID(hostID: hostID, session: session),
+                        kind: .failure, title: id)
+    }
+    let first = failure("first"), second = failure("second")
+    alerts.send([first, second])
+    alerts.removeFailure(try XCTUnwrap(first.key))
+    await alerts.flush()
+    let request = try XCTUnwrap(deliveries.first)
+    XCTAssertEqual(deliveries.count, 1)
+    XCTAssertEqual(request.content.title, "AI 任务中心")
+    alerts.receive(category: request.content.categoryIdentifier,
+                   action: UNNotificationDefaultActionIdentifier, identifier: request.identifier)
+    XCTAssertEqual(alerts.destination?.fingerprint, second.key?.fingerprint)
+    XCTAssertTrue(removed.isEmpty)
+    alerts.removeFailure(try XCTUnwrap(second.key))
+    XCTAssertEqual(removed, [request.identifier])
+    alerts.receive(category: request.content.categoryIdentifier,
+                   action: UNNotificationDefaultActionIdentifier, identifier: request.identifier)
+    XCTAssertNil(alerts.destination?.fingerprint)
+  }
 }

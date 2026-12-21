@@ -22,7 +22,7 @@ test -f "$QA/ready" && TEST_RUNNER_MOONSHOT_QA_DIR="$QA" \
   -parallel-testing-enabled NO -only-testing:MoonshotUITests/MultiHostTests test
 ```
 
-测试自动配对三台主机、选择同步范围、核对来源并触发模拟回复、任务完成、失败和断线。测试结束后，回到脚本所在的终端按 Ctrl+C 停止服务。请勿公开带配对信息的测试日志。
+测试自动配对三台主机、选择同步范围、核对来源并触发模拟回复、任务完成、失败和断线。异常任务先从详情页取消删除，再左滑确认删除。切换分组后核对异常和动态均已清除，原主机的离线提示仍会出现。测试结束后，回到脚本所在的终端按 Ctrl+C 停止服务。请勿公开带配对信息的测试日志。
 
 ### 目录折叠与迁移
 

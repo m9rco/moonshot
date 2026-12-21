@@ -44,11 +44,13 @@ The **全部** view groups tasks by priority. Each group shows the most recently
 | 异常 · Issues | Distinguish a task failure from a disconnected host. Open the latest output or reconnect and refresh. |
 | 结果 · Results | Inspect idle sessions with no queued prompts. Verify success against the output, changed files or tests. |
 
+In **全部** or **异常**, swipe left on a failed task and confirm **删除**. You can also choose **删除异常任务** in its details. This clears the failure and its alert on this phone across refreshes and restarts. The host keeps the conversation, files and queued prompts. The task reappears when it recovers or fails again. Offline hosts stay visible until you reconnect or stop syncing them.
+
 AI Sessions (AI 会话) keeps the project list and task composer for an individual host. Workbench opens Git changes and files on the current connection. Conversation progress text follows actual steps, tool calls and streaming replies. Reduce Motion or Reduce Transparency turns off the text shimmer.
 
-| Task filters | Session switcher |
-| :---: | :---: |
-| <img src="../images/filters.png" alt="Filter by host and assistant" width="245" /> | <img src="../images/conversations.png" alt="Find and switch conversations on this computer" width="245" /> |
+| Task filters | Clear a failure | Session switcher |
+| :---: | :---: | :---: |
+| <img src="../images/filters.png" alt="Filter by host and assistant" width="245" /> | <img src="../images/failure-swipe.png" alt="Swipe a failed task to reveal Delete" width="245" /> | <img src="../images/conversations.png" alt="Find and switch conversations on this computer" width="245" /> |
 
 ### Collapse folders and move a session
 
@@ -94,7 +96,7 @@ The phone keeps the original connection and displays your first message when the
 
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 13) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 14) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. Ordinary text and plan replies send a user-authored message. Native Antigravity answers go to the specific question, without an extra chat message. Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 

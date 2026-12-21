@@ -6,6 +6,9 @@ import SwiftUI
 final class TaskCenter: ObservableObject {
   static let shared = TaskCenter(alerts: .shared, island: .shared)
   private static let baselineKey = "moonshot.taskCenter.baseline.v1"
+  private static let deletedKey = "moonshot.taskCenter.deletedFailures.v1"
+  private typealias DeletedFailures = [UUID: [String: HostTask.FailureRevision]]
+  private var deletedFailures: DeletedFailures
   @Published private(set) var selected: Set<UUID>
   @Published private(set) var history = TaskHistory()
   @Published private(set) var focusedID: UUID?
@@ -23,6 +26,9 @@ final class TaskCenter: ObservableObject {
 
   init(defaults: UserDefaults = .standard, alerts: TaskAlerts? = nil, island: TaskIsland? = nil) {
     self.defaults = defaults
+    deletedFailures = defaults.data(forKey: Self.deletedKey).flatMap {
+      try? JSONDecoder().decode(DeletedFailures.self, from: $0)
+    } ?? [:]
     floating = FloatingConversations(defaults: defaults)
     self.alerts = alerts
     self.island = island
@@ -42,11 +48,15 @@ final class TaskCenter: ObservableObject {
   func synchronize(with catalog: AppStore) {
     let saved = catalog.hosts
     let valid = Set(saved.map(\.id))
+    for id in Array(deletedFailures.keys) where !valid.contains(id) {
+      setDeletedFailures([:], on: id)
+    }
     if !floating.isEmpty { floating.retainHosts(valid) }
     for (id, worker) in workers {
       guard let host = saved.first(where: { $0.id == id }), let bound = worker.hosts.first,
             host.pin == bound.pin, host.mode == bound.mode else {
         stop(id)
+        setDeletedFailures([:], on: id)
         floating.forgetHost(id)
         worker.retire()
         workers[id] = nil
@@ -222,6 +232,8 @@ final class TaskCenter: ObservableObject {
       let live = online(host.id)
       for session in worker.sessions where !session.archived {
         let row = HostTask(host: host, session: session, online: live)
+        if let revision = row.failureRevision,
+           deletedFailures[host.id]?[row.id.fingerprint] == revision { continue }
         if seen.insert(row.id).inserted { rows.append(row) }
       }
     }
@@ -229,6 +241,49 @@ final class TaskCenter: ObservableObject {
   }
 
   func markRead() { history.markRead() }
+
+  /// Remove a local failure even while offline. Never send a delete or archive RPC.
+  @discardableResult
+  func deleteFailure(_ row: HostTask) -> Bool {
+    let id = row.id
+    guard let revision = row.failureRevision, selected.contains(id.hostID),
+          let current = rows.first(where: { $0.id == id }),
+          current.host.pin == row.host.pin, current.host.mode == row.host.mode,
+          current.failureRevision == revision else { return false }
+    var removed = deletedFailures[id.hostID] ?? [:]
+    removed[id.fingerprint] = revision
+    setDeletedFailures(removed, on: id.hostID)
+    history.removeFailure(id)
+    alerts?.removeFailure(id)
+    saveCheckpoint()
+    updateIsland()
+    return true
+  }
+
+  private func setDeletedFailures(_ removed: [String: HostTask.FailureRevision], on hostID: UUID) {
+    guard (deletedFailures[hostID] ?? [:]) != removed else { return }
+    deletedFailures[hostID] = removed.isEmpty ? nil : removed
+    if deletedFailures.isEmpty {
+      defaults.removeObject(forKey: Self.deletedKey)
+    } else {
+      defaults.set(try? JSONEncoder().encode(deletedFailures), forKey: Self.deletedKey)
+    }
+  }
+
+  private func visibleSessions(_ sessions: [AgentSession], on host: HostProfile) -> [AgentSession] {
+    guard var removed = deletedFailures[host.id] else { return sessions }
+    // Session lists can be truncated. Only retire a marker on positive evidence of change.
+    let visible = sessions.filter { session in
+      let row = HostTask(host: host, session: session, online: true)
+      let key = row.id.fingerprint
+      guard let revision = removed[key] else { return true }
+      if row.failureRevision == revision { return false }
+      removed[key] = nil
+      return true
+    }
+    setDeletedFailures(removed, on: host.id)
+    return visible
+  }
 
   private func changed(_ id: UUID) {
     objectWillChange.send()
@@ -250,7 +305,7 @@ final class TaskCenter: ObservableObject {
   }
 
   private func observe(_ host: HostProfile, sessions: [AgentSession]) {
-    let events = history.observe(host, sessions: sessions)
+    let events = history.observe(host, sessions: visibleSessions(sessions, on: host))
     alerts?.reconcile(host.id, scopes: history.checkpoint.last[host.id] ?? [:])
     publish(events)
   }

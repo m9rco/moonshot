@@ -188,6 +188,95 @@ final class TaskCenterTests: XCTestCase {
     XCTAssertTrue(center.rows.isEmpty)
   }
 
+  func testDeletingFailureClearsOnlyMatchingTaskAndSurvivesRelaunch() async throws {
+    let suite = "TaskCenterTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let catalog = AppStore(prepareDevice: false)
+    let home = host("home"), office = host("office")
+    catalog.hosts = [home, office]
+    let failure = session(.error), otherAgent = session(.error, agent: .agv)
+    let target = HostTaskID(hostID: home.id, session: failure)
+    let remaining = Set([HostTaskID(hostID: home.id, session: otherAgent),
+                         HostTaskID(hostID: office.id, session: failure)])
+
+    func sync(_ center: TaskCenter, baseline: Bool = false) async throws {
+      for host in catalog.hosts {
+        let worker = try XCTUnwrap(center.worker(host.id))
+        worker.activeHost = host
+        worker.connectionState = .connected(latencyMs: 1, route: .lan("test"))
+        if baseline { await worker.updateSessionList(archived: false) { _ in [session(.running)] } }
+        await worker.updateSessionList(archived: false) { _ in
+          host.id == home.id ? [failure, otherAgent] : [failure]
+        }
+      }
+    }
+
+    let center = TaskCenter(defaults: defaults)
+    center.synchronize(with: catalog)
+    center.setSelection([home.id, office.id])
+    try await sync(center, baseline: true)
+    XCTAssertEqual(center.history.unread, 3)
+    let row = try XCTUnwrap(center.rows.first { $0.id == target })
+    XCTAssertTrue(center.deleteFailure(row))
+    XCTAssertEqual(center.worker(home.id)?.sessions, [failure, otherAgent])
+    XCTAssertEqual(Set(center.rows.map(\.id)), remaining)
+    XCTAssertEqual(Set(center.history.notices.compactMap(\.key)), remaining)
+    XCTAssertEqual(center.history.unread, 2)
+    XCTAssertEqual(center.history.activity(for: center.selected)?.failures, 2)
+    try await sync(center)
+    XCTAssertEqual(Set(center.rows.map(\.id)), remaining)
+    XCTAssertEqual(center.history.unread, 2)
+
+    let restored = TaskCenter(defaults: defaults)
+    restored.synchronize(with: catalog)
+    try await sync(restored)
+    XCTAssertEqual(Set(restored.rows.map(\.id)), remaining)
+    XCTAssertEqual(restored.history.activity(for: restored.selected)?.failures, 2)
+    XCTAssertTrue(restored.history.notices.isEmpty)
+  }
+
+  func testDeletingFailureRejectsStaleRowsAndAllowsNewFailures() async throws {
+    let suite = "TaskCenterTests.\(UUID())"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let catalog = AppStore(prepareDevice: false)
+    let home = host("home")
+    catalog.hosts = [home]
+    let center = TaskCenter(defaults: defaults)
+    center.synchronize(with: catalog)
+    center.setSelection([home.id])
+    let worker = try XCTUnwrap(center.worker(home.id))
+    worker.activeHost = home
+    worker.connectionState = .connected(latencyMs: 1, route: .lan("test"))
+
+    let failure = session(.error)
+    await worker.updateSessionList(archived: false) { _ in [failure] }
+    let original = try XCTUnwrap(center.rows.first)
+    XCTAssertTrue(center.deleteFailure(original))
+    await worker.updateSessionList(archived: false) { _ in [session(.running)] }
+    let running = try XCTUnwrap(center.rows.first)
+    XCTAssertFalse(center.deleteFailure(running))
+    XCTAssertFalse(center.deleteFailure(original))
+    await worker.updateSessionList(archived: false) { _ in [failure] }
+    XCTAssertEqual(center.history.notices.map(\.kind), [.failure])
+
+    var current = try XCTUnwrap(center.rows.first)
+    var later = failure
+    later.updatedAtMs += 1
+    var moreMessages = later
+    moreMessages.messageCount += 1
+    for next in [later, moreMessages] {
+      XCTAssertTrue(center.deleteFailure(current))
+      XCTAssertTrue(center.rows.isEmpty)
+      await worker.updateSessionList(archived: false) { _ in [next] }
+      XCTAssertFalse(center.deleteFailure(current))
+      current = try XCTUnwrap(center.rows.first)
+      XCTAssertEqual(current.session, next)
+      XCTAssertEqual(center.history.unread, 1)
+    }
+  }
+
   func testStatusChangesAvoidAlertFloodsAndFalseCompletions() {
     var history = TaskHistory()
     let a = host("home"), b = host("office")

@@ -44,6 +44,17 @@ struct HostTask: Identifiable {
   let online: Bool
   var id: HostTaskID { HostTaskID(hostID: host.id, session: session) }
 
+  // A dismissal belongs to one failed run, not to the whole conversation.
+  struct FailureRevision: Codable, Equatable {
+    let updatedAtMs: Int64
+    let messageCount: Int
+  }
+
+  var failureRevision: FailureRevision? {
+    guard session.status == .error, !session.archived else { return nil }
+    return FailureRevision(updatedAtMs: session.updatedAtMs, messageCount: session.messageCount)
+  }
+
   var scope: TaskScope {
     switch session.status {
     case .waitingInput: return .attention
@@ -127,13 +138,24 @@ struct TaskHistory {
 
   mutating func markRead() { unread = 0 }
 
+  mutating func removeFailure(_ id: HostTaskID) {
+    let key = id.fingerprint
+    if checkpoint.last[id.hostID]?[key] == .failures {
+      checkpoint.last[id.hostID]?[key] = nil
+    }
+    removeNotices { $0.kind == .failure && $0.key == id }
+  }
+
   mutating func remove(_ id: UUID) {
     checkpoint.last[id] = nil
     checkpoint.offline.remove(id)
     observed[id] = nil
-    let removedUnread = notices.prefix(unread).filter { $0.hostID == id }.count
-    notices.removeAll { $0.hostID == id }
-    unread -= removedUnread
+    removeNotices { $0.hostID == id }
+  }
+
+  private mutating func removeNotices(where matches: (TaskNotice) -> Bool) {
+    unread -= notices.prefix(unread).filter(matches).count
+    notices.removeAll(where: matches)
   }
 
   mutating func disconnected(_ id: UUID) -> [TaskNotice] {
