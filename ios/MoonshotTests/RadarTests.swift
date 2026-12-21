@@ -43,20 +43,28 @@ final class RadarTests: XCTestCase {
             "attempts": [{"model": "workbuddy/hy4flash-free", "ok": true, "ms": 8120, "error": ""}],
             "usage": {"prompt_tokens": 5200, "completion_tokens": 1800, "total_tokens": 7000},
             "source_stats": {"aihot": {"ok": true, "ms": 210, "raw_count": 6}},
+            "push_results": [{"channel": "feishu", "ok": true, "ms": 380, "error": ""}],
             "sections": [
               {
                 "id": "hackernews",
                 "title": "Hacker News 深度榜",
                 "summary": "高赞讨论",
+                "highlights": ["本地 Agent 架构争议"],
                 "items": [
                   {
                     "title": "Local-first AI Agents",
+                    "subtitle": "Local-first AI Agents in Production",
                     "tag": "争议",
+                    "score": 5,
                     "takeaway": "本地 Agent 架构讨论",
+                    "key_points": ["要点一", "要点二", "要点三"],
                     "analysis": "深度工程分析",
+                    "why_it_matters": "对端侧自动化有直接参考价值",
                     "discussion": "社区对安全沙箱与本地算力成本存在分歧",
+                    "entities": ["Agent", "Rust", "Sandboxing"],
                     "meta": "512 pts · 240 评论",
-                    "url": "https://news.ycombinator.com/item?id=12345"
+                    "url": "https://example.com/local-agents",
+                    "secondary_url": "https://news.ycombinator.com/item?id=12345"
                   }
                 ]
               }
@@ -71,8 +79,16 @@ final class RadarTests: XCTestCase {
         XCTAssertEqual(ed.slotLabel, "晚报")
         XCTAssertEqual(ed.shortModelName, "hy4flash-free")
         XCTAssertFalse(ed.fallbackUsed)
-        XCTAssertEqual(ed.sections.first?.items.first?.validURL?.host, "news.ycombinator.com")
-        XCTAssertFalse(ed.sections.first?.items.first?.discussion.isEmpty ?? true)
+        XCTAssertEqual(ed.pushResults.first?.channelLabel, "飞书机器人")
+        let item = try XCTUnwrap(ed.sections.first?.items.first)
+        XCTAssertEqual(item.score, 5)
+        XCTAssertEqual(item.keyPoints.count, 3)
+        XCTAssertEqual(item.entities, ["Agent", "Rust", "Sandboxing"])
+        XCTAssertEqual(item.validURL?.host, "example.com")
+        XCTAssertEqual(item.validSecondaryURL?.host, "news.ycombinator.com")
+        XCTAssertEqual(item.secondaryLinkLabel, "HN 讨论区")
+        XCTAssertFalse(item.whyItMatters.isEmpty)
+        XCTAssertFalse(item.discussion.isEmpty)
 
         let cfgJSON = #"""
         {
@@ -80,24 +96,55 @@ final class RadarTests: XCTestCase {
             "enabled": true,
             "schedule": ["08:30", "20:30"],
             "timezone": "Asia/Shanghai",
+            "items_per_section": 10,
             "primary_model": "workbuddy/hy4flash-free",
             "fallback_models": ["tokenhub/hy4-flash", "sg/agy-tui/gemini-helium"],
             "max_tokens": 16384,
             "temperature": 0.3,
             "sources": {"aihot": true, "hackernews": true, "github": true, "papers_products": true},
+            "push": {"feishu_enabled": true, "push_on_manual": false, "bark_url": "", "webhook_url": ""},
             "custom_focus": "AI Agent"
           },
           "available_models": [
             {"id": "workbuddy/hy4flash-free", "provider": "workbuddy", "free": true},
             {"id": "tokenhub/hy4-flash", "provider": "tokenhub", "free": false}
           ],
-          "next_run_at": "2026-12-22T08:30+08:00"
+          "next_run_at": "2026-12-22T08:30+08:00",
+          "feishu_configured": true
         }
         """#
         let cfgResp = try JSONDecoder().decode(RadarConfigResponse.self, from: Data(cfgJSON.utf8))
         XCTAssertEqual(cfgResp.config.primaryModel, "workbuddy/hy4flash-free")
+        XCTAssertEqual(cfgResp.config.itemsPerSection, 10)
+        XCTAssertTrue(cfgResp.config.push.feishuEnabled)
+        XCTAssertTrue(cfgResp.feishuConfigured)
         XCTAssertEqual(cfgResp.config.fallbackModels.count, 2)
         XCTAssertEqual(cfgResp.availableModels.first?.free, true)
+
+        let ddJSON = #"""
+        {
+          "deep_dive": {
+            "cache_key": "abc123",
+            "title": "Local-first AI Agents",
+            "fetched_source": true,
+            "fetched_url": "https://example.com/local-agents",
+            "model_used": "workbuddy/hy4flash-free",
+            "fallback_used": false,
+            "tldr": "核心总结",
+            "mechanism": "技术机制拆解",
+            "strengths": ["优势1"],
+            "risks_and_limits": ["风险1"],
+            "actionable_takeaways": ["建议1"],
+            "follow_up_questions": ["问题1"],
+            "created_at": "2026-12-21T20:35:00+08:00",
+            "cached": false
+          }
+        }
+        """#
+        let ddResp = try JSONDecoder().decode(RadarDeepDiveResponse.self, from: Data(ddJSON.utf8))
+        XCTAssertTrue(ddResp.deepDive.fetchedSource)
+        XCTAssertEqual(ddResp.deepDive.shortModelName, "hy4flash-free")
+        XCTAssertEqual(ddResp.deepDive.strengths, ["优势1"])
     }
 
     func testRouterAndAlertsRouteRadarDeepLinkAndNotification() throws {

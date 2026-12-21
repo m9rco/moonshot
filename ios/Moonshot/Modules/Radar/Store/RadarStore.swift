@@ -16,10 +16,15 @@ final class RadarStore: ObservableObject {
     @Published var config: RadarConfig = RadarConfig()
     @Published var availableModels: [RadarAvailableModel] = []
     @Published var nextRunAt: String?
+    @Published var feishuConfigured = false
 
     @Published var isLoading = false
     @Published var isTriggering = false
     @Published var isSavingConfig = false
+    @Published var isPushing = false
+    @Published var deepDives: [String: RadarDeepDive] = [:]
+    @Published var loadingDeepDiveIDs: Set<String> = []
+    @Published var deepDiveErrors: [String: String] = [:]
     @Published var errorMessage: String?
     @Published var actionNotice: String?
 
@@ -107,6 +112,7 @@ final class RadarStore: ObservableObject {
             let cfgResp = try? await configTask
 
             status = st
+            feishuConfigured = st.feishuConfigured
             editions = list
             if let latest {
                 if selectedEdition == nil || selectedEdition?.id == latest.id || !list.contains(where: { $0.id == selectedEdition?.id }) {
@@ -117,6 +123,7 @@ final class RadarStore: ObservableObject {
                 config = cfgResp.config
                 availableModels = cfgResp.availableModels
                 nextRunAt = cfgResp.nextRunAt
+                feishuConfigured = cfgResp.feishuConfigured
                 if remindersEnabled {
                     await rescheduleDailyReminders()
                 }
@@ -155,7 +162,7 @@ final class RadarStore: ObservableObject {
 
     // MARK: - Manual Run & Live Status Polling
 
-    func triggerManualRun(using magpie: MagpieStore) async {
+    func triggerManualRun(using magpie: MagpieStore, push: Bool = false) async {
         guard let (endpoint, key) = resolveCredentials(from: magpie) else {
             errorMessage = "请先在 Magpie 页面连接主控网关。"
             return
@@ -163,7 +170,7 @@ final class RadarStore: ObservableObject {
         isTriggering = true
         defer { isTriggering = false }
         do {
-            let resp = try await client.triggerRun(endpoint: endpoint, apiKey: key, slot: "manual")
+            let resp = try await client.triggerRun(endpoint: endpoint, apiKey: key, slot: "manual", push: push)
             if let st = resp.status {
                 status = st
             }
@@ -176,6 +183,50 @@ final class RadarStore: ObservableObject {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func pushEdition(id: String? = nil, using magpie: MagpieStore) async {
+        guard let (endpoint, key) = resolveCredentials(from: magpie) else {
+            errorMessage = "请先在 Magpie 页面连接主控网关。"
+            return
+        }
+        isPushing = true
+        defer { isPushing = false }
+        do {
+            let resp = try await client.pushEdition(endpoint: endpoint, apiKey: key, editionID: id ?? selectedEdition?.id)
+            let summary = resp.results.map { r in
+                r.ok ? "\(r.channelLabel) 已送达" : "\(r.channelLabel) 失败：\(r.error)"
+            }.joined(separator: "；")
+            actionNotice = summary.isEmpty ? (resp.error ?? "推送完成") : summary
+            Haptics.notify(resp.ok ? .success : .warning)
+            if resp.ok, let currentID = id ?? selectedEdition?.id,
+               let refreshed = try? await client.fetchEdition(endpoint: endpoint, apiKey: key, id: currentID)
+            {
+                selectedEdition = refreshed
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
+
+    func loadDeepDive(for item: RadarItem, using magpie: MagpieStore, force: Bool = false) async {
+        guard let (endpoint, key) = resolveCredentials(from: magpie) else {
+            deepDiveErrors[item.id] = "请先在 Magpie 页面连接主控网关。"
+            return
+        }
+        if !force, deepDives[item.id] != nil { return }
+        loadingDeepDiveIDs.insert(item.id)
+        deepDiveErrors[item.id] = nil
+        defer { loadingDeepDiveIDs.remove(item.id) }
+        do {
+            let result = try await client.fetchDeepDive(endpoint: endpoint, apiKey: key, item: item, force: force)
+            deepDives[item.id] = result
+            Haptics.notify(.success)
+        } catch {
+            deepDiveErrors[item.id] = error.localizedDescription
             Haptics.notify(.error)
         }
     }
@@ -214,6 +265,7 @@ final class RadarStore: ObservableObject {
             config = resp.config
             availableModels = resp.availableModels
             nextRunAt = resp.nextRunAt
+            feishuConfigured = resp.feishuConfigured
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -231,6 +283,7 @@ final class RadarStore: ObservableObject {
             config = resp.config
             availableModels = resp.availableModels
             nextRunAt = resp.nextRunAt
+            feishuConfigured = resp.feishuConfigured
             if remindersEnabled {
                 await rescheduleDailyReminders()
             }

@@ -3,7 +3,6 @@ import SwiftUI
 struct RadarRootView: View {
     @EnvironmentObject private var store: RadarStore
     @EnvironmentObject private var magpie: MagpieStore
-    @Environment(\.openURL) private var openURL
 
     @State private var category: RadarCategoryFilter = .all
     @State private var showSettings = false
@@ -23,17 +22,38 @@ struct RadarRootView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if magpie.isConfigured {
-                    Button {
-                        Task { await store.triggerManualRun(using: magpie) }
+                    Menu {
+                        Button {
+                            Task { await store.triggerManualRun(using: magpie, push: false) }
+                        } label: {
+                            Label("立即生成一期（不推送）", systemImage: "sparkles")
+                        }
+                        .disabled(store.isTriggering || store.status?.running == true)
+
+                        Button {
+                            Task { await store.triggerManualRun(using: magpie, push: true) }
+                        } label: {
+                            Label("生成并推送到飞书/通道", systemImage: "paperplane.fill")
+                        }
+                        .disabled(store.isTriggering || store.status?.running == true)
+
+                        if store.selectedEdition != nil {
+                            Divider()
+                            Button {
+                                Task { await store.pushEdition(using: magpie) }
+                            } label: {
+                                Label("推送本期到飞书/通知通道", systemImage: "bell.badge.fill")
+                            }
+                            .disabled(store.isPushing)
+                        }
                     } label: {
-                        if store.isTriggering || store.status?.running == true {
+                        if store.isTriggering || store.isPushing || store.status?.running == true {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "sparkles")
                         }
                     }
-                    .disabled(store.isTriggering || store.status?.running == true)
-                    .accessibilityLabel("立即生成一期")
+                    .accessibilityLabel("生成与推送")
                     .accessibilityIdentifier("radar.run")
 
                     Button {
@@ -85,7 +105,7 @@ struct RadarRootView: View {
         .listStyle(.insetGrouped)
     }
 
-    // MARK: - Main Editorial Reader
+    // MARK: - Main Digest Feed (Scan Summaries -> Tap Into Rich Detail)
 
     private var contentList: some View {
         List {
@@ -152,8 +172,17 @@ struct RadarRootView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(sec.items) { item in
-                                radarItemRow(item, sectionID: sec.id)
+                            ForEach(Array(sec.items.enumerated()), id: \.element.id) { index, item in
+                                NavigationLink {
+                                    RadarItemDetailView(
+                                        sectionID: sec.id,
+                                        sectionTitle: sec.title,
+                                        items: sec.items,
+                                        initialIndex: index
+                                    )
+                                } label: {
+                                    radarSummaryRow(item, index: index, sectionID: sec.id)
+                                }
                             }
                         }
                     } header: {
@@ -164,7 +193,7 @@ struct RadarRootView: View {
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text("\(sec.items.count) 条")
+                            Text("\(sec.items.count) 篇")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
@@ -192,7 +221,7 @@ struct RadarRootView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("尚未生成任何期次")
                             .font(.subheadline.weight(.semibold))
-                        Text("点击下方按钮立即抓取 AIHOT、Hacker News、GitHub 热榜与前沿论文，并使用 workbuddy/hy4flash-free 生成首期分析。")
+                        Text("点击下方按钮立即抓取 AIHOT、Hacker News、GitHub 热榜与前沿论文，并使用 workbuddy/hy4flash-free 生成每栏目 10 篇深度简报。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Button {
@@ -262,7 +291,7 @@ struct RadarRootView: View {
                         .background(slotTint(edition.slot).opacity(0.16), in: Capsule())
                         .foregroundStyle(slotTint(edition.slot))
 
-                    Text(edition.date)
+                    Text("\(edition.date) · \(edition.itemCount) 篇")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
 
@@ -301,8 +330,13 @@ struct RadarRootView: View {
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
+                    if let pushed = edition.pushResults.first(where: \.ok) {
+                        Label("已推\(pushed.channelLabel)", systemImage: "paperplane.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    }
                     Spacer()
-                    Text("生成于 \(MagpieFormat.shortTime(edition.createdAt))")
+                    Text(MagpieFormat.shortTime(edition.createdAt))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
@@ -377,21 +411,39 @@ struct RadarRootView: View {
         }
     }
 
-    // MARK: - Individual Briefing Item Card
+    // MARK: - Scannable Summary Card (Tap -> RadarItemDetailView)
 
-    private func radarItemRow(_ item: RadarItem, sectionID: String) -> some View {
+    private func radarSummaryRow(_ item: RadarItem, index: Int, sectionID: String) -> some View {
         let tint = sectionTint(sectionID)
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Text("\(index + 1)")
+                    .font(.caption2.weight(.bold).monospacedDigit())
+                    .foregroundStyle(index < 3 ? tint : .secondary)
+                    .frame(width: 17, height: 17)
+                    .background((index < 3 ? tint : Color.secondary).opacity(0.12), in: Circle())
+
                 if !item.tag.isEmpty {
                     Text(item.tag)
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 1.5)
                         .background(tint.opacity(0.13), in: Capsule())
                         .foregroundStyle(tint)
                 }
+
+                if item.score >= 5 {
+                    Text("必读")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.red.opacity(0.13), in: Capsule())
+                        .foregroundStyle(.red)
+                }
+
                 Spacer(minLength: 4)
+
                 if !item.meta.isEmpty {
                     Text(item.meta)
                         .font(.caption2.monospacedDigit())
@@ -402,56 +454,42 @@ struct RadarRootView: View {
 
             Text(item.title)
                 .font(.subheadline.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
 
             if !item.takeaway.isEmpty {
                 Text(item.takeaway)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.primary.opacity(0.88))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !item.analysis.isEmpty {
-                Text(item.analysis)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
             }
 
-            if !item.discussion.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("评论区核心观点与争议", systemImage: "bubble.left.and.bubble.right.fill")
-                        .font(.caption2.weight(.semibold))
+            // Compact detail signal strip so user knows rich breakdown awaits inside
+            HStack(spacing: 8) {
+                if !item.keyPoints.isEmpty {
+                    Label("\(item.keyPoints.count) 要点", systemImage: "list.bullet")
+                }
+                if !item.discussion.isEmpty {
+                    Label(sectionID == "hackernews" ? "含评论争议" : "含局限评估", systemImage: "bubble.left.and.bubble.right")
                         .foregroundStyle(.orange)
-                    Text(item.discussion)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-
-            if let url = item.validURL {
-                HStack {
-                    Spacer()
-                    Button {
-                        openURL(url)
-                    } label: {
-                        Label("查看原文", systemImage: "arrow.up.right.square")
-                            .font(.caption.weight(.medium))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(accent)
+                if !item.whyItMatters.isEmpty {
+                    Label("启发", systemImage: "lightbulb")
+                        .foregroundStyle(.green)
                 }
-                .padding(.top, 1)
+                Spacer(minLength: 0)
+                if store.deepDives[item.id] != nil {
+                    Text("已深挖")
+                        .foregroundStyle(.purple)
+                }
             }
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
         }
         .padding(.vertical, 4)
     }
 
-    // MARK: - Model & Source Diagnostics Footer
+    // MARK: - Model, Push & Source Diagnostics Footer
 
     private func auditSection(_ edition: RadarEdition) -> some View {
         Section {
@@ -468,6 +506,24 @@ struct RadarRootView: View {
                             Spacer()
                             Text("入 \(MagpieFormat.tokens(edition.usage.promptTokens)) · 出 \(MagpieFormat.tokens(edition.usage.completionTokens))")
                                 .font(.caption.monospacedDigit())
+                        }
+                    }
+
+                    if !edition.pushResults.isEmpty {
+                        Divider()
+                        Text("推送回执").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(edition.pushResults) { pr in
+                            HStack(spacing: 6) {
+                                Image(systemName: pr.ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(pr.ok ? .green : .red)
+                                Text(pr.channelLabel).font(.caption2)
+                                Spacer()
+                                Text(pr.ok ? MagpieFormat.latency(pr.ms) : pr.error)
+                                    .font(.caption2)
+                                    .foregroundStyle(pr.ok ? Color.secondary : Color.red)
+                                    .lineLimit(1)
+                            }
                         }
                     }
 
@@ -510,7 +566,7 @@ struct RadarRootView: View {
                 }
                 .padding(.vertical, 4)
             } label: {
-                Label("本期生成与降级链路", systemImage: "cpu")
+                Label("本期生成、推送与降级链路", systemImage: "cpu")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

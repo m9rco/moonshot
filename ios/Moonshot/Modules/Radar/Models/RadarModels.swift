@@ -20,12 +20,9 @@ struct RadarEndpoint: Equatable {
               let host = parts.host, !host.isEmpty
         else { return nil }
 
-        // Replace `/magpie-api` (or any Magpie subpath) with `/radar-api` on the same mTLS host.
         if parts.path.lowercased().hasSuffix("/magpie-api") {
             let prefix = String(parts.path.dropLast("/magpie-api".count))
             parts.path = prefix + "/radar-api"
-        } else if parts.path.isEmpty || parts.path == "/" {
-            parts.path = "/radar-api"
         } else {
             parts.path = "/radar-api"
         }
@@ -160,6 +157,7 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
     let usage: RadarTokenUsage
     let sourceStats: [String: RadarSourceStat]
     let sections: [RadarSection]
+    let pushResults: [RadarPushResult]
     let itemCount: Int
     let createdAt: String
 
@@ -185,6 +183,7 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
         case modelUsed = "model_used"
         case fallbackUsed = "fallback_used"
         case sourceStats = "source_stats"
+        case pushResults = "push_results"
         case itemCount = "item_count"
         case createdAt = "created_at"
     }
@@ -205,6 +204,7 @@ struct RadarEdition: Identifiable, Decodable, Equatable {
         usage = (try? c.decode(RadarTokenUsage.self, forKey: .usage)) ?? RadarTokenUsage()
         sourceStats = (try? c.decode([String: RadarSourceStat].self, forKey: .sourceStats)) ?? [:]
         sections = (try? c.decode([RadarSection].self, forKey: .sections)) ?? []
+        pushResults = (try? c.decode([RadarPushResult].self, forKey: .pushResults)) ?? []
         itemCount = (try? c.decode(Int.self, forKey: .itemCount)) ?? sections.reduce(0) { $0 + $1.items.count }
         createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
     }
@@ -214,32 +214,61 @@ struct RadarSection: Identifiable, Decodable, Equatable {
     let id: String
     let title: String
     let summary: String
+    let highlights: [String]
     let items: [RadarItem]
 
-    private enum CodingKeys: String, CodingKey { case id, title, summary, items }
+    private enum CodingKeys: String, CodingKey { case id, title, summary, highlights, items }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
         title = (try? c.decode(String.self, forKey: .title)) ?? id
         summary = (try? c.decode(String.self, forKey: .summary)) ?? ""
+        highlights = (try? c.decode([String].self, forKey: .highlights)) ?? []
         items = (try? c.decode([RadarItem].self, forKey: .items)) ?? []
     }
 }
 
-struct RadarItem: Identifiable, Decodable, Equatable {
+struct RadarItem: Identifiable, Decodable, Equatable, Hashable {
     let title: String
+    let subtitle: String
     let tag: String
+    let score: Int
     let takeaway: String
+    let keyPoints: [String]
     let analysis: String
+    let whyItMatters: String
     let discussion: String
+    let entities: [String]
     let meta: String
     let url: String
+    let secondaryURL: String
 
-    var id: String { "\(title)-\(url)" }
+    var id: String { "\(title)|\(url)" }
 
-    var validURL: URL? {
-        guard !url.isEmpty, let u = URL(string: url),
+    var validURL: URL? { Self.parseHTTPURL(url) }
+    var validSecondaryURL: URL? { Self.parseHTTPURL(secondaryURL) }
+
+    var secondaryLinkLabel: String {
+        if secondaryURL.contains("news.ycombinator.com") { return "HN 讨论区" }
+        if secondaryURL.contains("github.com") { return "GitHub 仓库" }
+        return "延伸链接"
+    }
+
+    var primaryLinkLabel: String {
+        if url.contains("github.com") { return "打开 GitHub" }
+        if url.contains("huggingface.co") || url.contains("arxiv.org") { return "查看论文" }
+        if url.contains("producthunt.com") { return "访问 Product Hunt" }
+        if url.contains("news.ycombinator.com") { return "查看 HN 讨论" }
+        return "阅读原文"
+    }
+
+    var hasRichDetail: Bool {
+        !keyPoints.isEmpty || !analysis.isEmpty || !whyItMatters.isEmpty || !discussion.isEmpty
+    }
+
+    private static func parseHTTPURL(_ raw: String) -> URL? {
+        guard !raw.isEmpty, let u = URL(string: raw),
               let scheme = u.scheme?.lowercased(),
               scheme == "https" || scheme == "http"
         else { return nil }
@@ -247,18 +276,137 @@ struct RadarItem: Identifiable, Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case title, tag, takeaway, analysis, discussion, meta, url
+        case title, subtitle, tag, score, takeaway, analysis, discussion, entities, meta, url
+        case keyPoints = "key_points"
+        case whyItMatters = "why_it_matters"
+        case secondaryURL = "secondary_url"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        subtitle = (try? c.decode(String.self, forKey: .subtitle)) ?? ""
         tag = (try? c.decode(String.self, forKey: .tag)) ?? ""
+        score = (try? c.decode(Int.self, forKey: .score)) ?? 4
         takeaway = (try? c.decode(String.self, forKey: .takeaway)) ?? ""
+        keyPoints = (try? c.decode([String].self, forKey: .keyPoints)) ?? []
         analysis = (try? c.decode(String.self, forKey: .analysis)) ?? ""
+        whyItMatters = (try? c.decode(String.self, forKey: .whyItMatters)) ?? ""
         discussion = (try? c.decode(String.self, forKey: .discussion)) ?? ""
+        entities = (try? c.decode([String].self, forKey: .entities)) ?? []
         meta = (try? c.decode(String.self, forKey: .meta)) ?? ""
         url = (try? c.decode(String.self, forKey: .url)) ?? ""
+        secondaryURL = (try? c.decode(String.self, forKey: .secondaryURL)) ?? ""
+    }
+}
+
+// MARK: - On-Demand Article Deep-Dive
+
+struct RadarDeepDive: Decodable, Equatable {
+    let cacheKey: String
+    let title: String
+    let fetchedSource: Bool
+    let fetchedURL: String
+    let modelUsed: String
+    let fallbackUsed: Bool
+    let tldr: String
+    let mechanism: String
+    let strengths: [String]
+    let risksAndLimits: [String]
+    let actionableTakeaways: [String]
+    let followUpQuestions: [String]
+    let createdAt: String
+    let cached: Bool
+
+    var shortModelName: String {
+        if let slash = modelUsed.lastIndex(of: "/") {
+            return String(modelUsed[modelUsed.index(after: slash)...])
+        }
+        return modelUsed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case title, tldr, mechanism, strengths, cached
+        case cacheKey = "cache_key"
+        case fetchedSource = "fetched_source"
+        case fetchedURL = "fetched_url"
+        case modelUsed = "model_used"
+        case fallbackUsed = "fallback_used"
+        case risksAndLimits = "risks_and_limits"
+        case actionableTakeaways = "actionable_takeaways"
+        case followUpQuestions = "follow_up_questions"
+        case createdAt = "created_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cacheKey = (try? c.decode(String.self, forKey: .cacheKey)) ?? ""
+        title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        fetchedSource = (try? c.decode(Bool.self, forKey: .fetchedSource)) ?? false
+        fetchedURL = (try? c.decode(String.self, forKey: .fetchedURL)) ?? ""
+        modelUsed = (try? c.decode(String.self, forKey: .modelUsed)) ?? ""
+        fallbackUsed = (try? c.decode(Bool.self, forKey: .fallbackUsed)) ?? false
+        tldr = (try? c.decode(String.self, forKey: .tldr)) ?? ""
+        mechanism = (try? c.decode(String.self, forKey: .mechanism)) ?? ""
+        strengths = (try? c.decode([String].self, forKey: .strengths)) ?? []
+        risksAndLimits = (try? c.decode([String].self, forKey: .risksAndLimits)) ?? []
+        actionableTakeaways = (try? c.decode([String].self, forKey: .actionableTakeaways)) ?? []
+        followUpQuestions = (try? c.decode([String].self, forKey: .followUpQuestions)) ?? []
+        createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
+        cached = (try? c.decode(Bool.self, forKey: .cached)) ?? false
+    }
+}
+
+struct RadarDeepDiveResponse: Decodable, Equatable {
+    let deepDive: RadarDeepDive
+
+    private enum CodingKeys: String, CodingKey {
+        case deepDive = "deep_dive"
+    }
+}
+
+// MARK: - Diagnostics & Push Results
+
+struct RadarPushResult: Identifiable, Decodable, Equatable {
+    let channel: String
+    let ok: Bool
+    let ms: Int
+    let error: String
+
+    var id: String { "\(channel)-\(ok)-\(ms)" }
+
+    var channelLabel: String {
+        switch channel {
+        case "feishu": return "飞书机器人"
+        case "bark": return "Bark (iOS)"
+        case "webhook": return "Webhook"
+        default: return channel
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case channel, ok, ms, error }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        channel = (try? c.decode(String.self, forKey: .channel)) ?? ""
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        ms = (try? c.decode(Int.self, forKey: .ms)) ?? 0
+        error = (try? c.decode(String.self, forKey: .error)) ?? ""
+    }
+}
+
+struct RadarPushResponse: Decodable, Equatable {
+    let ok: Bool
+    let results: [RadarPushResult]
+    let error: String?
+
+    private enum CodingKeys: String, CodingKey { case ok, results, error }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        results = (try? c.decode([RadarPushResult].self, forKey: .results)) ?? []
+        error = try? c.decode(String.self, forKey: .error)
     }
 }
 
@@ -340,10 +488,35 @@ struct RadarSourcesConfig: Codable, Equatable {
     }
 }
 
+struct RadarPushConfig: Codable, Equatable {
+    var feishuEnabled: Bool = true
+    var pushOnManual: Bool = false
+    var barkURL: String = ""
+    var webhookURL: String = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case feishuEnabled = "feishu_enabled"
+        case pushOnManual = "push_on_manual"
+        case barkURL = "bark_url"
+        case webhookURL = "webhook_url"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        feishuEnabled = (try? c.decode(Bool.self, forKey: .feishuEnabled)) ?? true
+        pushOnManual = (try? c.decode(Bool.self, forKey: .pushOnManual)) ?? false
+        barkURL = (try? c.decode(String.self, forKey: .barkURL)) ?? ""
+        webhookURL = (try? c.decode(String.self, forKey: .webhookURL)) ?? ""
+    }
+}
+
 struct RadarConfig: Codable, Equatable {
     var enabled: Bool = true
     var schedule: [String] = ["08:30", "20:30"]
     var timezone: String = "Asia/Shanghai"
+    var itemsPerSection: Int = 10
     var primaryModel: String = "workbuddy/hy4flash-free"
     var fallbackModels: [String] = [
         "tokenhub/hy4-flash",
@@ -354,10 +527,12 @@ struct RadarConfig: Codable, Equatable {
     var maxTokens: Int = 16384
     var temperature: Double = 0.3
     var sources: RadarSourcesConfig = RadarSourcesConfig()
+    var push: RadarPushConfig = RadarPushConfig()
     var customFocus: String = ""
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, schedule, timezone, temperature, sources
+        case enabled, schedule, timezone, temperature, sources, push
+        case itemsPerSection = "items_per_section"
         case primaryModel = "primary_model"
         case fallbackModels = "fallback_models"
         case maxTokens = "max_tokens"
@@ -371,11 +546,13 @@ struct RadarConfig: Codable, Equatable {
         enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
         schedule = (try? c.decode([String].self, forKey: .schedule)) ?? ["08:30", "20:30"]
         timezone = (try? c.decode(String.self, forKey: .timezone)) ?? "Asia/Shanghai"
+        itemsPerSection = (try? c.decode(Int.self, forKey: .itemsPerSection)) ?? 10
         primaryModel = (try? c.decode(String.self, forKey: .primaryModel)) ?? "workbuddy/hy4flash-free"
         fallbackModels = (try? c.decode([String].self, forKey: .fallbackModels)) ?? []
         maxTokens = (try? c.decode(Int.self, forKey: .maxTokens)) ?? 16384
         temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? 0.3
         sources = (try? c.decode(RadarSourcesConfig.self, forKey: .sources)) ?? RadarSourcesConfig()
+        push = (try? c.decode(RadarPushConfig.self, forKey: .push)) ?? RadarPushConfig()
         customFocus = (try? c.decode(String.self, forKey: .customFocus)) ?? ""
     }
 }
@@ -404,11 +581,18 @@ struct RadarStatusResponse: Decodable, Equatable {
     let latestEdition: RadarEditionSummary?
     let primaryModel: String?
     let enabled: Bool
+    let feishuConfigured: Bool
 
     var stageLabel: String {
+        if stage.hasPrefix("analyzing_with_ai:") {
+            let prog = stage.replacingOccurrences(of: "analyzing_with_ai:", with: "")
+            return "正在并行 AI 深度分析（\(prog) 栏目）…"
+        }
         switch stage {
         case "fetching_sources": return "正在抓取 4 大信源…"
-        case "analyzing_with_ai": return "正在调用 AI 深度分析…"
+        case "analyzing_with_ai": return "正在并行 AI 深度分析…"
+        case "synthesizing_headline": return "正在提炼本期跨栏目头条…"
+        case "delivering_push": return "正在发送推送通知…"
         case "error": return "上次运行异常"
         default: return "就绪"
         }
@@ -422,6 +606,7 @@ struct RadarStatusResponse: Decodable, Equatable {
         case nextRunAt = "next_run_at"
         case latestEdition = "latest_edition"
         case primaryModel = "primary_model"
+        case feishuConfigured = "feishu_configured"
     }
 
     init(from decoder: Decoder) throws {
@@ -436,6 +621,7 @@ struct RadarStatusResponse: Decodable, Equatable {
         latestEdition = try? c.decode(RadarEditionSummary.self, forKey: .latestEdition)
         primaryModel = try? c.decode(String.self, forKey: .primaryModel)
         enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+        feishuConfigured = (try? c.decode(Bool.self, forKey: .feishuConfigured)) ?? false
     }
 }
 
@@ -451,11 +637,13 @@ struct RadarConfigResponse: Decodable, Equatable {
     let config: RadarConfig
     let availableModels: [RadarAvailableModel]
     let nextRunAt: String?
+    let feishuConfigured: Bool
 
     private enum CodingKeys: String, CodingKey {
         case config
         case availableModels = "available_models"
         case nextRunAt = "next_run_at"
+        case feishuConfigured = "feishu_configured"
     }
 
     init(from decoder: Decoder) throws {
@@ -463,6 +651,7 @@ struct RadarConfigResponse: Decodable, Equatable {
         config = (try? c.decode(RadarConfig.self, forKey: .config)) ?? RadarConfig()
         availableModels = (try? c.decode([RadarAvailableModel].self, forKey: .availableModels)) ?? []
         nextRunAt = try? c.decode(String.self, forKey: .nextRunAt)
+        feishuConfigured = (try? c.decode(Bool.self, forKey: .feishuConfigured)) ?? false
     }
 }
 

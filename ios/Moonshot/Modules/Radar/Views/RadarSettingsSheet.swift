@@ -9,6 +9,7 @@ struct RadarSettingsSheet: View {
     @State private var loaded = false
 
     private let accent = Color(uiColor: .systemIndigo)
+    private let itemCountChoices = [5, 8, 10, 12, 15]
 
     var body: some View {
         NavigationStack {
@@ -87,8 +88,7 @@ struct RadarSettingsSheet: View {
                                     Button {
                                         draft.fallbackModels.swapAt(index, index - 1)
                                     } label: {
-                                        Image(systemName: "chevron.up")
-                                            .font(.caption)
+                                        Image(systemName: "chevron.up").font(.caption)
                                     }
                                     .buttonStyle(.borderless)
                                 }
@@ -96,8 +96,7 @@ struct RadarSettingsSheet: View {
                                     Button {
                                         draft.fallbackModels.swapAt(index, index + 1)
                                     } label: {
-                                        Image(systemName: "chevron.down")
-                                            .font(.caption)
+                                        Image(systemName: "chevron.down").font(.caption)
                                     }
                                     .buttonStyle(.borderless)
                                 }
@@ -134,9 +133,74 @@ struct RadarSettingsSheet: View {
                     Text("当主模型额度耗尽、触发限流或超时，服务端按此顺序自动切换下一个可用模型继续分析。")
                 }
 
-                // 2. Schedule & Push Notifications
+                // 2. Push Delivery Channels (Feishu + Bark + Webhook + Local Reminders)
+                Section {
+                    Toggle(isOn: $draft.push.feishuEnabled) {
+                        HStack(spacing: 6) {
+                            Text("飞书机器人自动推送")
+                            Text(store.feishuConfigured ? "已就绪" : "未配置")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background((store.feishuConfigured ? Color.green : Color.orange).opacity(0.14), in: Capsule())
+                                .foregroundStyle(store.feishuConfigured ? .green : .orange)
+                        }
+                    }
+
+                    Toggle("手动刷新时也同步推送", isOn: $draft.push.pushOnManual)
+
+                    TextField("Bark iOS 推送地址（可选，https://api.day.app/...）", text: $draft.push.barkURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.caption.monospaced())
+
+                    TextField("自定义 Webhook（可选，飞书群机器人/ntfy）", text: $draft.push.webhookURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.caption.monospaced())
+
+                    Toggle(
+                        "Moonshot 本地定时提醒",
+                        isOn: Binding(
+                            get: { store.remindersEnabled },
+                            set: { next in Task { await store.setRemindersEnabled(next) } }
+                        )
+                    )
+
+                    Button {
+                        Task {
+                            _ = await store.saveConfig(draft, using: magpie)
+                            await store.pushEdition(using: magpie)
+                        }
+                    } label: {
+                        HStack {
+                            if store.isPushing {
+                                ProgressView().controlSize(.small)
+                                Text("正在推送…")
+                            } else {
+                                Label("保存并发送测试推送", systemImage: "paperplane.fill")
+                            }
+                        }
+                    }
+                    .disabled(store.isPushing || store.isSavingConfig)
+                } header: {
+                    Text("多通道推送打通")
+                } footer: {
+                    Text("定时早晚报生成后，BJ 服务端会第一时间自动推送飞书交互卡片；填写 Bark 地址后还可直达 iOS 原生通知并点击跳转 moonshot://radar。")
+                }
+
+                // 3. Schedule & Volume
                 Section {
                     Toggle("启用每日自动分析", isOn: $draft.enabled)
+
+                    Picker("每栏目精选篇数", selection: $draft.itemsPerSection) {
+                        ForEach(itemCountChoices, id: \.self) { count in
+                            Text(count == 10 ? "\(count) 篇（推荐 · 约 \(count * 4) 篇/期）" : "\(count) 篇（约 \(count * 4) 篇/期）")
+                                .tag(count)
+                        }
+                    }
 
                     ForEach(Array(draft.schedule.enumerated()), id: \.offset) { index, hhmm in
                         HStack {
@@ -168,21 +232,11 @@ struct RadarSettingsSheet: View {
                             Label("新增推送时段", systemImage: "plus.circle")
                         }
                     }
-
-                    Toggle(
-                        "手机每日推送提醒",
-                        isOn: Binding(
-                            get: { store.remindersEnabled },
-                            set: { next in Task { await store.setRemindersEnabled(next) } }
-                        )
-                    )
                 } header: {
-                    Text("定时与推送（北京时间）")
-                } footer: {
-                    Text("服务端按设定时间自动抓取并生成简报；开启手机推送提醒后，将在出刊时发送通知并结合后台刷新展示本期头条。")
+                    Text("篇数与定时（北京时间）")
                 }
 
-                // 3. Information Source Toggles
+                // 4. Information Source Toggles
                 Section("订阅栏目（4 大信源）") {
                     Toggle("AI 行业热点（aihot.news）", isOn: $draft.sources.aihot)
                     Toggle("Hacker News 深度榜（含评论争议）", isOn: $draft.sources.hackernews)
@@ -190,7 +244,7 @@ struct RadarSettingsSheet: View {
                     Toggle("前沿论文与独立产品（HF + PH）", isOn: $draft.sources.papersProducts)
                 }
 
-                // 4. Custom Editorial Focus
+                // 5. Custom Editorial Focus
                 Section {
                     TextField(
                         "例如：重点关注 AI Agent、端侧推理、Swift/Rust 效率工具",
@@ -201,7 +255,7 @@ struct RadarSettingsSheet: View {
                 } header: {
                     Text("自定义关注偏好（可选）")
                 } footer: {
-                    Text("填写后，AI 在筛选热点与撰写落地价值分析时会优先向你的关注方向倾斜。")
+                    Text("填写后，AI 在筛选热点与撰写深度拆解时会优先向你的关注方向倾斜。")
                 }
             }
             .navigationTitle("AI 视野配置")

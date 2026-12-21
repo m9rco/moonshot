@@ -119,10 +119,59 @@ actor RadarClient {
         return try await send(endpoint: endpoint, apiKey: apiKey, method: "PUT", path: "/v1/config", bodyData: data, timeout: 15)
     }
 
-    func triggerRun(endpoint: RadarEndpoint, apiKey: String, slot: String = "manual") async throws -> RadarRunResponse {
-        struct Body: Encodable { let slot: String }
-        let data = try JSONEncoder().encode(Body(slot: slot))
+    func triggerRun(endpoint: RadarEndpoint, apiKey: String, slot: String = "manual", push: Bool = false) async throws -> RadarRunResponse {
+        struct Body: Encodable {
+            let slot: String
+            let push: Bool
+        }
+        let data = try JSONEncoder().encode(Body(slot: slot, push: push))
         return try await send(endpoint: endpoint, apiKey: apiKey, method: "POST", path: "/v1/run", bodyData: data, timeout: 15)
+    }
+
+    func pushEdition(endpoint: RadarEndpoint, apiKey: String, editionID: String? = nil) async throws -> RadarPushResponse {
+        struct Body: Encodable { let edition_id: String? }
+        let data = try JSONEncoder().encode(Body(edition_id: editionID))
+        return try await send(endpoint: endpoint, apiKey: apiKey, method: "POST", path: "/v1/push/test", bodyData: data, timeout: 25)
+    }
+
+    func fetchDeepDive(
+        endpoint: RadarEndpoint,
+        apiKey: String,
+        item: RadarItem,
+        force: Bool = false
+    ) async throws -> RadarDeepDive {
+        struct Body: Encodable {
+            let title: String
+            let url: String
+            let secondary_url: String
+            let context: String
+            let force: Bool
+        }
+        let ctxParts = [
+            item.subtitle.isEmpty ? nil : "原题/项目：\(item.subtitle)",
+            item.takeaway.isEmpty ? nil : "核心结论：\(item.takeaway)",
+            item.keyPoints.isEmpty ? nil : "要点：\n" + item.keyPoints.map { "- \($0)" }.joined(separator: "\n"),
+            item.analysis.isEmpty ? nil : "已有分析：\(item.analysis)",
+            item.discussion.isEmpty ? nil : "讨论与争议：\(item.discussion)",
+        ].compactMap { $0 }
+        let data = try JSONEncoder().encode(
+            Body(
+                title: item.title,
+                url: item.url,
+                secondary_url: item.secondaryURL,
+                context: ctxParts.joined(separator: "\n"),
+                force: force
+            )
+        )
+        let resp: RadarDeepDiveResponse = try await send(
+            endpoint: endpoint,
+            apiKey: apiKey,
+            method: "POST",
+            path: "/v1/deep-dive",
+            bodyData: data,
+            timeout: 115
+        )
+        return resp.deepDive
     }
 
     private func send<T: Decodable>(
