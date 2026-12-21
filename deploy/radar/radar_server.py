@@ -86,7 +86,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "papers_products": True,
     },
     "push": {
-        "feishu_enabled": True,
+        "feishu_enabled": False,
         "push_on_manual": False,
         "bark_url": "",
         "webhook_url": "",
@@ -1748,7 +1748,7 @@ def _webhook_send(webhook_url: str, edition: dict[str, Any]) -> dict[str, Any]:
 def dispatch_pushes(config: dict[str, Any], edition: dict[str, Any]) -> list[dict[str, Any]]:
     push_cfg = config.get("push") or {}
     results: list[dict[str, Any]] = []
-    if push_cfg.get("feishu_enabled", True) and feishu_is_configured():
+    if push_cfg.get("feishu_enabled", False) and feishu_is_configured():
         results.append(_feishu_send_card(edition))
     bark = (push_cfg.get("bark_url") or "").strip()
     if bark:
