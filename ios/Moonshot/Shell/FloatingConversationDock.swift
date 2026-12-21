@@ -64,10 +64,10 @@ struct FloatingConversationDock: View {
         ProgressView().controlSize(.small)
         Text("连接中").font(.caption)
       } else if items.count == 1 {
-        Image(systemName: first.floatingSymbol).foregroundStyle(first.floatingTint)
+        floatingIcon(for: first, size: 18)
         VStack(alignment: .leading, spacing: 1) {
           Text(first.floatingTitle).font(.caption.weight(.semibold))
-          Text("\(first.host.name) · \(first.session.agent.shortBadge)")
+          Text("\(first.host.name) · \(first.session.brand.shortBadge)")
             .font(.caption2).foregroundStyle(.secondary)
         }
         .privacySensitive()
@@ -138,12 +138,11 @@ struct FloatingConversationDock: View {
                 showingList = false
               } label: {
                 HStack(spacing: 10) {
-                  Image(systemName: row.floatingSymbol)
-                    .foregroundStyle(row.floatingTint)
-                    .frame(width: 22)
+                  floatingIcon(for: row, size: 20)
+                    .frame(width: 22, height: 22)
                   VStack(alignment: .leading, spacing: 4) {
                     Text(row.floatingTitle).font(.subheadline.weight(.medium)).lineLimit(2)
-                    Text("\(row.host.name) · \(row.session.agent.shortBadge) · \(row.floatingStatus)")
+                    Text("\(row.host.name) · \(row.session.brand.shortBadge) · \(row.floatingStatus)")
                       .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                   }
                   .privacySensitive()
@@ -151,7 +150,7 @@ struct FloatingConversationDock: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
               }
-              .accessibilityLabel("\(row.floatingTitle)，\(row.host.name)，\(row.session.agent.shortBadge)，\(row.floatingStatus)")
+              .accessibilityLabel("\(row.floatingTitle)，\(row.host.name)，\(row.session.brand.shortBadge)，\(row.floatingStatus)")
               .accessibilityIdentifier("float.open." + row.floatingID)
               Button {
                 if items.count == 1 { showingList = false }
@@ -182,19 +181,28 @@ struct FloatingConversationDock: View {
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
   }
+  @ViewBuilder
+  private func floatingIcon(for task: HostTask, size: CGFloat) -> some View {
+    if let symbol = task.floatingStatusSymbol {
+      Image(systemName: symbol)
+        .foregroundStyle(task.floatingTint)
+    } else {
+      AgentIcon(task.session, size: size)
+    }
+  }
 }
 
 private extension HostTask {
   var floatingID: String { host.id.uuidString + "." + session.sessionListID }
-  var floatingTitle: String { session.title.isEmpty ? session.agent.displayName : session.title }
+  var floatingTitle: String { session.title.isEmpty ? session.brand.displayName : session.title }
   var floatingStatus: String { online ? status : "离线" }
-  var floatingSymbol: String {
+  var floatingStatusSymbol: String? {
     guard online else { return "wifi.slash" }
     switch scope {
     case .attention: return "hand.raised.fill"
     case .failures: return "exclamationmark.triangle.fill"
     case .active: return session.status == .running ? "waveform.path.ecg" : "clock"
-    default: return session.agent.iconName
+    default: return nil
     }
   }
 
@@ -203,7 +211,7 @@ private extension HostTask {
     switch scope {
     case .attention: return .orange
     case .failures: return .red
-    default: return session.agent.tint
+    default: return session.brand.tint
     }
   }
 }

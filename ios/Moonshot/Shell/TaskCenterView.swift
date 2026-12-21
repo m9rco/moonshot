@@ -245,7 +245,7 @@ struct TaskCenterView: View {
   private var taskTitle: some View {
     let online = hosts.filter { center.online($0.id) }.count
     let label = hostFilter == nil ? "全部主机" : hosts.first?.name
-    let subtitle = [label, router.taskFilter.agent?.shortBadge, "\(online)/\(hosts.count) 在线"]
+    let subtitle = [label, router.taskFilter.brand?.shortBadge, "\(online)/\(hosts.count) 在线"]
       .compactMap { $0 }.joined(separator: " · ")
     return VStack(spacing: 2) {
       Text("任务中心").font(.subheadline.weight(.semibold))
@@ -355,10 +355,13 @@ private struct HostTaskRow: View {
         .frame(width: 19, height: 20)
         .accessibilityLabel(row.status)
       VStack(alignment: .leading, spacing: 3) {
-        Text(row.session.title.isEmpty ? row.session.agent.displayName : row.session.title)
+        Text(row.session.title.isEmpty ? row.session.brand.displayName : row.session.title)
           .font(.subheadline.weight(.medium)).lineLimit(2)
-        Text("\(row.host.name) · \(row.session.agent.displayName) · \(row.session.shortCwd)")
-          .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        HStack(spacing: 4) {
+          AgentIcon(row.session, size: 12)
+          Text("\(row.host.name) · \(row.session.brand.displayName) · \(row.session.shortCwd)")
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
         if !row.online {
           Label("离线快照", systemImage: "wifi.slash").foregroundStyle(.orange).font(.caption)
         } else if row.session.queuedCount > 0 {

@@ -111,7 +111,7 @@ struct ConversationView: View {
                     steps: store.taskSteps,
                     liveFocus: store.liveFocus,
                     isRunning: session.status == .running && store.connectionState.isConnected,
-                    tint: session.agent.tint
+                    tint: session.brand.tint
                 )
             }
 
@@ -213,14 +213,14 @@ struct ConversationView: View {
                 } label: {
                     VStack(spacing: 1) {
                         HStack(spacing: 4) {
-                            Text(session.title.isEmpty ? session.agent.displayName : session.title)
+                            Text(session.title.isEmpty ? session.brand.displayName : session.title)
                                 .font(.subheadline.weight(.semibold)).lineLimit(1)
                             Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                         }
                         HStack(spacing: 4) {
                             Circle().fill(store.connectionState.isConnected ? Color.green : .orange)
                                 .frame(width: 5, height: 5)
-                            Text([store.activeHost?.name, session.agent.shortBadge, session.shortCwd.split(separator: "/").last.map(String.init)]
+                            Text([store.activeHost?.name, session.brand.shortBadge, session.shortCwd.split(separator: "/").last.map(String.init)]
                                 .compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption2).lineLimit(1).minimumScaleFactor(0.85).truncationMode(.middle)
                         }
@@ -246,7 +246,7 @@ struct ConversationView: View {
                 .accessibilityLabel("查看变更、产物和文件")
 
                 Menu {
-                    Section(session.agent.displayName) {
+                    Section(session.brand.displayName) {
                         if let host = store.activeHost { Text(host.name + " · " + host.shortFingerprint) }
                         if case let .connected(ms, route) = store.connectionState {
                             Text("\(route.label) · \(ms) ms")
@@ -833,12 +833,10 @@ struct ConversationView: View {
 
     private var emptyTranscriptView: some View {
         VStack(spacing: 12) {
-            Image(systemName: session.agent.iconName)
-                .font(.system(size: 38))
-                .foregroundStyle(session.agent.tint)
+            AgentIcon(session, size: 42)
                 .padding(14)
-                .background(session.agent.tint.opacity(0.12), in: Circle())
-            Text("\(session.agent.displayName) 会话")
+                .background(session.brand.tint.opacity(0.12), in: Circle())
+            Text("\(session.brand.displayName) 会话")
                 .font(.subheadline.weight(.semibold))
             Text("可以在下方切换模型、查看额度或发送任务。")
                 .font(.caption)

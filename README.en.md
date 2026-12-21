@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>AI coding sessions and remote terminals on your iPhone</strong><br />
-  Codex · Antigravity · CodeBuddy · tmux
+  Codex · Antigravity · CodeBuddy · WorkBuddy · tmux
 </p>
 
 <p align="center">
@@ -16,14 +16,14 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/en/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2814%29-e94b28" alt="App 0.2.1 (14)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2815%29-e94b28" alt="App 0.2.1 (15)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
 
 ---
 
-**Moonshot** brings Codex, Antigravity and CodeBuddy sessions from multiple computers to your iPhone. See which plans need a reply, investigate failures and pick up the original conversation on the computer that owns it.
+**Moonshot** brings Codex, Antigravity, CodeBuddy and WorkBuddy sessions from multiple computers to your iPhone. Identify each assistant by its icon, review pending plans and failures, and pick up the original conversation on the computer that owns it.
 
 | Task Center | Review a plan | Resume a session |
 | :---: | :---: | :---: |

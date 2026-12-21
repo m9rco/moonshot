@@ -146,7 +146,7 @@ struct QuestionAction: View {
           Button("确认提交") { Task { await submit(detail, answer: answer) } }
             .accessibilityIdentifier("tasks.confirm")
         } message: { answer in
-          Text("\(detail.session.title)\n\(detail.session.agent.displayName) · \(detail.session.shortCwd)\n\n\(answer.message)")
+          Text("\(detail.session.title)\n\(detail.session.brand.displayName) · \(detail.session.shortCwd)\n\n\(answer.message)")
         }
     } else {
       Button(copied != nil && copied == response ? "已复制" : "复制答案") {

@@ -74,7 +74,7 @@ struct HostTask: Identifiable {
   }
 
   func matches(_ query: String) -> Bool {
-    query.isEmpty || [host.name, session.title, session.cwd, session.agent.displayName,
+    query.isEmpty || [host.name, session.title, session.cwd, session.brand.displayName, session.brand.shortBadge,
                       session.preview, session.liveFocus ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
   }
 

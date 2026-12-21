@@ -37,9 +37,11 @@ struct WorkspaceDrag: ViewModifier {
         if enabled, let hostID, session.moveRestriction == nil, !actions.busy {
             content
                 .draggable(WorkspaceTicket(session, hostID: hostID, scope: actions.dragScope)) {
-                    Label(session.title.isEmpty ? session.agent.displayName : session.title,
-                          systemImage: session.agent.iconName)
-                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                    HStack(spacing: 8) {
+                        AgentIcon(session, size: 16)
+                        Text(session.title.isEmpty ? session.brand.displayName : session.title)
+                            .font(.subheadline.weight(.medium)).lineLimit(1)
+                    }
                         .padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: 260)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                         .privacySensitive()

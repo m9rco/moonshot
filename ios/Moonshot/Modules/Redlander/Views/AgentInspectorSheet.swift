@@ -11,6 +11,10 @@ struct AgentInspectorSheet: View {
     var onCompactContext: (() -> Void)? = nil
     var onStartNewSession: ((AgentKind, String) -> Void)? = nil
 
+    private var brand: AgentBrand {
+        session?.brand ?? agent.brand
+    }
+
     private var runtime: AgentRuntimeInfo? {
         store.runtimeInfo(for: agent)
     }
@@ -38,7 +42,7 @@ struct AgentInspectorSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("\(agent.displayName) Console")
+            .navigationTitle("\(brand.displayName) Console")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -171,9 +175,12 @@ struct AgentInspectorSheet: View {
             if let quota = runtime?.quota {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Label(quota.planLabel ?? agent.displayName, systemImage: agent.iconName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(agent.tint)
+                        HStack(spacing: 7) {
+                            AgentIcon(brand, size: 18)
+                            Text(quota.planLabel ?? brand.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(brand.tint)
+                        }
                         Spacer()
                         if let rem = quota.creditsRemaining {
                             Label("\(TokenFormatter.credits(rem)) \(quota.creditsUnit ?? "cr")", systemImage: "creditcard.fill")

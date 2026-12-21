@@ -319,13 +319,19 @@ private struct SessionShortcut: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      Image(systemName: session.status == .waitingInput ? "hand.raised.fill" : session.agent.iconName)
-        .foregroundStyle(session.status == .waitingInput ? Color.orange : session.agent.tint)
-        .frame(width: 26)
+      Group {
+        if session.status == .waitingInput {
+          Image(systemName: "hand.raised.fill")
+            .foregroundStyle(Color.orange)
+        } else {
+          AgentIcon(session, size: 22)
+        }
+      }
+      .frame(width: 26, height: 26)
       VStack(alignment: .leading, spacing: 5) {
-        Text(session.title.isEmpty ? session.agent.displayName : session.title)
+        Text(session.title.isEmpty ? session.brand.displayName : session.title)
           .font(.subheadline.weight(.medium)).lineLimit(2)
-        Text([status, session.agent.displayName, session.shortCwd].filter { !$0.isEmpty }.joined(separator: " · "))
+        Text([status, session.brand.displayName, session.shortCwd].filter { !$0.isEmpty }.joined(separator: " · "))
           .font(.footnote).foregroundStyle(.secondary)
       }
       Spacer(minLength: 0)

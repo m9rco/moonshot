@@ -47,10 +47,12 @@ struct MoveSessionSheet: View {
             Form {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label(session.title.isEmpty ? session.agent.displayName : session.title,
-                              systemImage: session.agent.iconName)
-                            .font(.subheadline.weight(.medium)).lineLimit(2)
-                        Text("\(host.name) · \(session.agent.shortBadge)").font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            AgentIcon(session, size: 18)
+                            Text(session.title.isEmpty ? session.brand.displayName : session.title)
+                                .font(.subheadline.weight(.medium)).lineLimit(2)
+                        }
+                        Text("\(host.name) · \(session.brand.shortBadge)").font(.caption).foregroundStyle(.secondary)
                         Text(session.cwd.isEmpty ? "未指定目录" : session.cwd)
                             .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                     }

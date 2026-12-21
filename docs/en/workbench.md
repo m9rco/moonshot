@@ -29,6 +29,8 @@ Configure the terminal separately through [Bluelander](../../deploy/bluelander).
 
 ## Pick up a task
 
+Use the assistant icons to filter AI Sessions and Task Center. CodeBuddy (purple) and WorkBuddy (green) have separate counts. The host uses its CodeBuddy adapter for WorkBuddy sessions and determines which actions each session allows. The new task menu lists assistants that support session creation.
+
 AI Sessions groups by workspace by default. Use the ellipsis menu to switch to recent updates. Your choice is saved on this phone across hosts and app restarts. Viewing archived sessions keeps that preference intact.
 
 Open the sidebar in the upper left to filter by host and assistant. The counts reflect the other selection, search and current status. Apply the selection using the task count button, or swipe left to discard changes. To clear both filters, tap 重置 and apply.
@@ -96,7 +98,7 @@ The phone keeps the original connection and displays your first message when the
 
 ### What a phone reply does
 
-- Build iOS 0.2.1 (build 14) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
+- Build iOS 0.2.1 (build 15) and `redlander-agent` 0.2.1 together. Task details allow a response for a pending plan or question when the session is controllable and unarchived and the host supplies a valid `reply_token`. Update older hosts if they lack this capability.
 - Tap **核对并回复**, verify the destination and message, then confirm with **确认提交**. The host checks the current request again through `session.reply`. Ordinary text and plan replies send a user-authored message. Native Antigravity answers go to the specific question, without an extra chat message. Native desktop permission prompts still require approval on the source computer.
 - Refresh if a request changed or was already handled. Restarting the agent invalidates outstanding tokens. If delivery is uncertain, inspect the original session before retrying. Moonshot does not resend automatically. After a receipt or queue confirmation, check the eventual result separately.
 

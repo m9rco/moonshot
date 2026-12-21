@@ -92,7 +92,10 @@ struct SessionListView: View {
                     Label("会话显示与连接", systemImage: "ellipsis.circle")
                 }
                 if connected {
-                    Button { startSession(for: scope.agent) } label: {
+                    Button {
+                        // Only actual runtimes can be preselected when starting a task.
+                        startSession(for: AgentKind.allCases.first { $0.brand == scope.brand })
+                    } label: {
                         Label("新建会话", systemImage: "square.and.pencil")
                     }
                     .accessibilityIdentifier("ai.sessions.new")
@@ -192,16 +195,17 @@ struct SessionListView: View {
             Picker("筛选智能体", selection: $scope) {
                 Text("全部会话 (\(store.sessions.count))")
                     .tag(SessionListSnapshot.Scope.recent(nil))
-                ForEach(AgentKind.allCases) { kind in
-                    Label("\(kind.displayName) (\(snapshot.counts[kind, default: 0]))",
-                          systemImage: kind.iconName)
-                        .tag(SessionListSnapshot.Scope.recent(kind))
+                ForEach(AgentBrand.allCases) { brand in
+                    Label("\(brand.displayName) (\(snapshot.counts[brand, default: 0]))",
+                          image: brand.menuIconAssetName)
+                        .tag(SessionListSnapshot.Scope.recent(brand))
                 }
                 Label("已归档", systemImage: "archivebox")
                     .tag(SessionListSnapshot.Scope.archived)
             }
         } label: {
             HStack(spacing: 4) {
+                if let brand = scope.brand { AgentIcon(brand, size: 14) }
                 Text(filterTitle)
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
@@ -217,7 +221,7 @@ struct SessionListView: View {
 
     private var filterTitle: String {
         if scope == .archived { return "已归档" }
-        return scope.agent?.displayName ?? "全部会话"
+        return scope.brand?.displayName ?? "全部会话"
     }
 
     @ViewBuilder
@@ -267,7 +271,7 @@ struct SessionListView: View {
             ForEach(overview.agents) { info in
                 AgentSummaryRow(
                     info: info,
-                    sessionCount: snapshot.counts[info.agent, default: 0],
+                    sessionCount: snapshot.counts[info.agent.brand, default: 0],
                     canStart: connected && info.controllable,
                     onInspect: {
                         Haptics.impact(.light)
@@ -450,9 +454,12 @@ private struct AgentSummaryRow: View {
         AdaptiveSessionLine {
             Button(action: onInspect) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(info.displayName, systemImage: info.agent.iconName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(info.agent.tint)
+                    HStack(spacing: 7) {
+                        AgentIcon(info.agent, size: 18)
+                        Text(info.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(info.agent.tint)
+                    }
                     Text(status).font(.footnote)
                     Text(info.defaultModel ?? (info.controllable ? "默认模型" : "仅可查看历史"))
                         .font(.caption.monospaced())
@@ -496,7 +503,6 @@ private struct SessionRowView: View {
     let onRestore: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var isWorkBuddy: Bool { session.agent == .codebuddy && session.source == "workbuddy" }
     private var isActive: Bool { session.status == .running || session.status == .waitingInput }
 
     var body: some View {
@@ -549,10 +555,9 @@ private struct SessionRowView: View {
             }
 
             AdaptiveSessionLine {
-                HStack(spacing: 4) {
-                    Image(systemName: session.agent.iconName)
-                        .foregroundStyle(isWorkBuddy ? Color.purple : session.agent.tint)
-                    Text(isWorkBuddy ? "WorkBuddy" : session.agent.shortBadge)
+                HStack(spacing: 5) {
+                    AgentIcon(session, size: 14)
+                    Text(session.brand.shortBadge)
                         .fontWeight(.medium)
                 }
                 .fixedSize(horizontal: true, vertical: false)

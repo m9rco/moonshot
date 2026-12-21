@@ -163,23 +163,23 @@ struct NewSessionSheet: View {
                 LabeledContent("目标主机", value: host.name).privacySensitive()
             }
             Menu {
-                ForEach(AgentKind.allCases) { kind in
-                    Button {
-                        guard kind != selectedAgent else { return }
-                        Haptics.selection()
-                        selectedAgent = kind
-                        customModel = ""
-                        syncDefaultModel(for: kind)
-                    } label: {
-                        Label("\(kind.displayName) · \(availability(kind))",
-                              systemImage: selectedAgent == kind ? "checkmark" : kind.iconName)
+                Picker("AI 助手", selection: Binding(get: { selectedAgent }, set: { kind in
+                    guard kind != selectedAgent else { return }
+                    Haptics.selection()
+                    selectedAgent = kind
+                    customModel = ""
+                    syncDefaultModel(for: kind)
+                })) {
+                    ForEach(AgentKind.allCases) { kind in
+                        Label("\(kind.displayName) · \(availability(kind))", image: kind.menuIconAssetName)
+                            .tag(kind)
                     }
                 }
             } label: {
                 HStack(spacing: 6) {
                     Text("AI 助手").foregroundStyle(.primary)
                     Spacer(minLength: 4)
-                    Image(systemName: selectedAgent.iconName).foregroundStyle(selectedAgent.tint)
+                    AgentIcon(selectedAgent, size: 17)
                     Text(selectedAgent.shortBadge).fontWeight(.medium)
                     Text(availability(selectedAgent)).font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "chevron.up.chevron.down").font(.caption2)

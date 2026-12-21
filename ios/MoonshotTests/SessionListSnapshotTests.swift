@@ -39,8 +39,22 @@ final class SessionListSnapshotTests: XCTestCase {
         XCTAssertEqual(list.attention, [sessions[0]])
         XCTAssertEqual(list.waitingCount, 0)
         XCTAssertEqual(list.activeCount, 2)
-        XCTAssertEqual(list.counts, [.codex: 1, .agv: 1])
+        XCTAssertEqual(list.counts, [.codex: 1, .antigravity: 1])
         XCTAssertNotEqual(sessions[0].sessionListID, sessions[1].sessionListID)
+    }
+
+    func testBrandFiltersSeparateWorkBuddyHistoryFromCodeBuddy() {
+        var work = make("history", agent: .codebuddy)
+        work.source = "workbuddy"
+        let code = make("live", .running, agent: .codebuddy)
+        let list = SessionListSnapshot(sessions: [work, code], scope: .recent(.workbuddy))
+        XCTAssertEqual(list.remaining, [work])
+        XCTAssertTrue(list.attention.isEmpty)
+        XCTAssertEqual(list.counts, [.workbuddy: 1, .codebuddy: 1])
+        XCTAssertEqual(list.activeCount, 1)
+        let codeOnly = SessionListSnapshot(sessions: [work, code], scope: .recent(.codebuddy))
+        XCTAssertEqual(codeOnly.attention, [code])
+        XCTAssertTrue(codeOnly.remaining.isEmpty)
     }
 
     func testWorkspaceGroupsUseFullPathKeepEmptyPathAndSortByLatestUpdate() {

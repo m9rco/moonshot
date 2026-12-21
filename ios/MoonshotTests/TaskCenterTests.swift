@@ -23,7 +23,7 @@ final class TaskCenterTests: XCTestCase {
     XCTAssertEqual(rows.filter(router.taskFilter.matches).count, 3)
     router.taskFilter.hostID = a.id
     XCTAssertEqual(rows.filter(router.taskFilter.matches).map(\.id), [first.id, second.id])
-    router.taskFilter.agent = .agv
+    router.taskFilter.brand = .antigravity
     XCTAssertEqual(rows.filter(router.taskFilter.matches).map(\.id), [second.id])
     router.taskFilter.hostID = b.id
     XCTAssertTrue(rows.filter(router.taskFilter.matches).isEmpty)
@@ -32,6 +32,17 @@ final class TaskCenterTests: XCTestCase {
     XCTAssertNil(router.drawer)
     XCTAssertEqual(router.taskDestination?.hostID, b.id)
     XCTAssertEqual(router.taskDestination?.scope, .active)
+  }
+
+  func testFilterAndSearchDistinguishWorkBuddyFromCodeBuddy() {
+    let a = host("home")
+    var work = session(.idle, agent: .codebuddy, id: "history")
+    work.source = "WorkBuddy"
+    let row = HostTask(host: a, session: work, online: false)
+    XCTAssertTrue(row.matches("workbuddy"))
+    XCTAssertTrue(TaskFilter(brand: .workbuddy).matches(row))
+    XCTAssertFalse(TaskFilter(brand: .codebuddy).matches(row))
+    XCTAssertEqual(row.session.agent, .codebuddy)
   }
 
   func testFloatingConversationsSeparateHostsAndAgents() throws {

@@ -16,7 +16,7 @@ struct TaskFilterDrawer: View {
 
   var body: some View {
     let rows = center.rows.filter { (scope == .all || $0.scope == scope) && $0.matches(query) }
-    let byHost = rows.filter { selection.agent == nil || $0.session.agent == selection.agent }
+    let byHost = rows.filter { selection.brand == nil || $0.session.brand == selection.brand }
     let byAgent = rows.filter { selection.hostID == nil || $0.host.id == selection.hostID }
     let total = rows.filter(selection.matches).count
     let online = center.monitored.filter { center.online($0.id) }.count
@@ -39,14 +39,16 @@ struct TaskFilterDrawer: View {
             }
             Divider().padding(.vertical, 10)
             heading("助手")
-            choice("全部助手", icon: "square.grid.2x2", count: byAgent.count, selected: selection.agent == nil) {
-              selection.agent = nil
+            choice("全部助手", icon: "square.grid.2x2", count: byAgent.count, selected: selection.brand == nil) {
+              selection.brand = nil
             }.accessibilityIdentifier("tasks.agent.all")
-            ForEach(AgentKind.allCases) { agent in
-              choice(agent.displayName, icon: agent.iconName, tint: agent.tint,
-                     count: byAgent.filter { $0.session.agent == agent }.count, selected: selection.agent == agent) {
-                selection.agent = agent
-              }.accessibilityIdentifier("tasks.agent.\(agent.rawValue)")
+            ForEach(AgentBrand.allCases) { brand in
+              choice(brand.displayName, count: byAgent.filter { $0.session.brand == brand }.count,
+                     selected: selection.brand == brand, icon: {
+                AgentIcon(brand, size: 18).frame(width: 20, height: 20)
+              }) {
+                selection.brand = brand
+              }.accessibilityIdentifier("tasks.agent.\(brand.rawValue)")
             }
           }
           .padding(12)
@@ -86,9 +88,17 @@ struct TaskFilterDrawer: View {
   private func choice(_ title: String, icon: String, tint: Color = .secondary,
                       count: Int, selected: Bool, offline: Bool = false,
                       action: @escaping () -> Void) -> some View {
+    choice(title, count: count, selected: selected, offline: offline, icon: {
+      Image(systemName: icon).frame(width: 20).foregroundStyle(selected ? Color.indigo : tint)
+    }, action: action)
+  }
+
+  private func choice<Icon: View>(_ title: String, count: Int, selected: Bool, offline: Bool = false,
+                                  @ViewBuilder icon: () -> Icon,
+                                  action: @escaping () -> Void) -> some View {
     Button(action: action) {
       HStack(spacing: 10) {
-        Image(systemName: icon).frame(width: 20).foregroundStyle(selected ? Color.indigo : tint)
+        icon()
         Text(title).lineLimit(1)
         if offline { Text("离线").font(.caption2).foregroundStyle(.orange) }
         Spacer(minLength: 4)

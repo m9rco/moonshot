@@ -3,11 +3,11 @@ import Foundation
 /// Derive one consistent set of sections and counts for each list update.
 struct SessionListSnapshot {
     enum Scope: Hashable {
-        case recent(AgentKind?)
+        case recent(AgentBrand?)
         case archived
 
-        var agent: AgentKind? {
-            if case let .recent(agent) = self { return agent }
+        var brand: AgentBrand? {
+            if case let .recent(brand) = self { return brand }
             return nil
         }
     }
@@ -21,7 +21,7 @@ struct SessionListSnapshot {
     let attention: [AgentSession]
     let remaining: [AgentSession]
     let groups: [WorkspaceGroup]
-    let counts: [AgentKind: Int]
+    let counts: [AgentBrand: Int]
     let waitingCount: Int
     let activeCount: Int
     let hasSearch: Bool
@@ -37,7 +37,7 @@ struct SessionListSnapshot {
     ) {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         hasSearch = !query.isEmpty
-        var counts: [AgentKind: Int] = [:]
+        var counts: [AgentBrand: Int] = [:]
         var attention: [AgentSession] = []
         var remaining: [AgentSession] = []
         var activeCount = 0
@@ -45,12 +45,13 @@ struct SessionListSnapshot {
 
         for session in sessions {
             // Keep the polling cadence and agent totals independent of the current filter.
-            counts[session.agent, default: 0] += 1
+            let brand = session.brand
+            counts[brand, default: 0] += 1
             if session.status == .waitingInput || session.status == .running {
                 activeCount += 1
             }
-            guard case let .recent(agent) = scope,
-                  agent == nil || session.agent == agent,
+            guard case let .recent(filter) = scope,
+                  filter == nil || brand == filter,
                   session.matchesSessionQuery(query) else { continue }
             if session.status == .waitingInput { waitingCount += 1 }
             if session.status == .waitingInput || session.status == .running || session.queuedCount > 0 {

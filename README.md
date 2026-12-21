@@ -16,14 +16,14 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2814%29-e94b28" alt="App 0.2.1 (14)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.1%20%2815%29-e94b28" alt="App 0.2.1 (15)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>
 
 ---
 
-**Moonshot** 把多台电脑上的 Codex、Antigravity 和 CodeBuddy 会话汇集到 iPhone。打开任务中心，先看哪些计划等你回复、哪些任务出了错，再回到对应电脑上的原会话继续工作。
+**Moonshot** 把多台电脑上的 Codex、Antigravity、CodeBuddy 和 WorkBuddy 会话汇集到 iPhone。打开任务中心，按助手图标认出会话来源，查看待回复的计划和出错的任务，再回到对应电脑上的原会话继续工作。
 
 | 多主机任务中心 | 核对计划 | 接手原会话 |
 | :---: | :---: | :---: |

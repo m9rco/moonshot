@@ -28,8 +28,11 @@ struct TaskReviewView: View {
           VStack(alignment: .leading, spacing: 5) {
             Label(row.host.name, systemImage: "desktopcomputer").font(.caption).foregroundStyle(.secondary)
             Text(row.session.title).font(.subheadline.weight(.semibold))
-            Text("\(row.session.agent.displayName) · \(row.session.cwd)")
-              .foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
+            HStack(spacing: 5) {
+              AgentIcon(row.session, size: 13)
+              Text("\(row.session.brand.displayName) · \(row.session.cwd)")
+                .foregroundStyle(.secondary).font(.caption).textSelection(.enabled)
+            }
             Text("\(row.host.user) · \(row.host.shortFingerprint)").font(.caption.monospaced())
               .foregroundStyle(.secondary)
           }.padding(.vertical, 2)
@@ -113,7 +116,7 @@ struct TaskReviewView: View {
         Button("确认提交") { if let detail { Task { await submit(detail, text: draft) } } }
           .accessibilityIdentifier("tasks.confirm")
       } message: {
-        Text("\(row.session.title)\n\(row.session.agent.displayName) · \(row.session.shortCwd)\n\n\(draft)")
+        Text("\(row.session.title)\n\(row.session.brand.displayName) · \(row.session.shortCwd)\n\n\(draft)")
       }
     }
   }

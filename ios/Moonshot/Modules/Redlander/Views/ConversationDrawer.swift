@@ -82,13 +82,14 @@ struct ConversationDrawer: View {
       let current = target.sessionListID == worker.activeSession?.sessionListID
       Button { choose(.select(target.sessionListID)) } label: {
         HStack(spacing: 10) {
-          Image(systemName: target.agent.iconName).foregroundStyle(target.agent.tint).frame(width: 18)
+          AgentIcon(target, size: 18)
+            .frame(width: 20, height: 20)
           VStack(alignment: .leading, spacing: 3) {
-            Text(target.title.isEmpty ? target.agent.displayName : target.title)
+            Text(target.title.isEmpty ? target.brand.displayName : target.title)
               .fontWeight(current ? .semibold : .regular).lineLimit(1)
             if let host = worker.activeHost {
               let row = HostTask(host: host, session: target, online: worker.connectionState.isConnected)
-              Text("\(target.agent.shortBadge) · \(row.online ? row.status : "离线")")
+              Text("\(target.brand.shortBadge) · \(row.online ? row.status : "离线")")
                 .font(.caption).foregroundStyle(.secondary)
             }
           }

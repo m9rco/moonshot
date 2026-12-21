@@ -2,10 +2,10 @@ import SwiftUI
 
 struct TaskFilter: Equatable {
   var hostID: UUID?
-  var agent: AgentKind?
+  var brand: AgentBrand?
 
   func matches(_ row: HostTask) -> Bool {
-    (hostID == nil || hostID == row.host.id) && (agent == nil || agent == row.session.agent)
+    (hostID == nil || hostID == row.host.id) && (brand == nil || brand == row.session.brand)
   }
 }
 

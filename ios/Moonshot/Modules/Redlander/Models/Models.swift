@@ -199,6 +199,39 @@ struct PairingInvite: Identifiable, Equatable {
     }
 }
 
+// MARK: - Assistant appearance. WorkBuddy history uses the CodeBuddy adapter.
+
+enum AgentBrand: String, CaseIterable, Identifiable, Hashable {
+    case codex
+    case antigravity = "agv"
+    case codebuddy
+    case workbuddy
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
+        case .codebuddy: return "CodeBuddy"
+        case .workbuddy: return "WorkBuddy"
+        }
+    }
+
+    var shortBadge: String { self == .antigravity ? "AGV" : displayName }
+    var iconAssetName: String { "AgentIcon\(displayName)" }
+    var menuIconAssetName: String { "AgentMenuIcon\(displayName)" }
+
+    var tint: Color {
+        switch self {
+        case .codex: return Color(red: 0.31, green: 0.36, blue: 0.96)
+        case .antigravity: return Color(red: 0.19, green: 0.53, blue: 1.00)
+        case .codebuddy: return Color(red: 0.42, green: 0.30, blue: 1.00)
+        case .workbuddy: return Color(red: 0.04, green: 0.72, blue: 0.56)
+        }
+    }
+}
+
 // MARK: - Agent Domain Models (1:1 with redlander-core/src/protocol.rs)
 
 enum AgentKind: String, Codable, CaseIterable, Identifiable, Hashable {
@@ -208,37 +241,21 @@ enum AgentKind: String, Codable, CaseIterable, Identifiable, Hashable {
 
     var id: String { rawValue }
 
-    var displayName: String {
+    var brand: AgentBrand {
         switch self {
-        case .codex: return "Codex"
-        case .agv: return "Antigravity"
-        case .codebuddy: return "CodeBuddy"
+        case .codex: return .codex
+        case .agv: return .antigravity
+        case .codebuddy: return .codebuddy
         }
     }
 
-    var shortBadge: String {
-        switch self {
-        case .codex: return "Codex"
-        case .agv: return "AGV"
-        case .codebuddy: return "CodeBuddy"
-        }
-    }
+    var displayName: String { brand.displayName }
 
-    var iconName: String {
-        switch self {
-        case .codex: return "terminal.fill"
-        case .agv: return "sparkles"
-        case .codebuddy: return "cpu.fill"
-        }
-    }
+    var shortBadge: String { brand.shortBadge }
 
-    var tint: Color {
-        switch self {
-        case .codex: return Color(red: 0.14, green: 0.62, blue: 0.45)
-        case .agv: return Color(red: 0.25, green: 0.48, blue: 0.95)
-        case .codebuddy: return Color(red: 0.88, green: 0.43, blue: 0.18)
-        }
-    }
+    var menuIconAssetName: String { brand.menuIconAssetName }
+
+    var tint: Color { brand.tint }
 }
 
 enum SessionStatus: String, Codable, Hashable {
@@ -679,6 +696,14 @@ struct AgentSession: Codable, Identifiable, Hashable {
         queuedCount = try c.decodeIfPresent(Int.self, forKey: .queuedCount) ?? 0
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         liveFocus = try c.decodeIfPresent(String.self, forKey: .liveFocus)
+    }
+
+    var isWorkBuddy: Bool {
+        agent == .codebuddy && source?.lowercased() == "workbuddy"
+    }
+
+    var brand: AgentBrand {
+        isWorkBuddy ? .workbuddy : agent.brand
     }
 
     var shortCwd: String {

@@ -40,7 +40,7 @@ struct ConversationComposer: View {
                     draft.files.removeAll { $0.id == target.id }
                 }
             }
-            TextField(waitingDesktop ? "等待电脑确认，可补充说明" : busy ? "补充说明，加入队列" : "给 \(session.agent.shortBadge) 发送消息",
+            TextField(waitingDesktop ? "等待电脑确认，可补充说明" : busy ? "补充说明，加入队列" : "给 \(session.brand.shortBadge) 发送消息",
                       text: $draft.text, axis: .vertical)
                 .font(.subheadline)
                 .lineLimit(1...6)
@@ -199,7 +199,8 @@ struct ConversationComposer: View {
             Button(action: inspect) { Label("模型、上下文与额度", systemImage: "slider.horizontal.3") }
         } label: {
             HStack(spacing: 5) {
-                Text([model ?? session.agent.shortBadge, effort.map { levels[$0] ?? $0 }, mode].compactMap { $0 }.joined(separator: " · "))
+                AgentIcon(session, size: 14)
+                Text([model ?? session.brand.shortBadge, effort.map { levels[$0] ?? $0 }, mode].compactMap { $0 }.joined(separator: " · "))
                     .font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.caption2)
             }

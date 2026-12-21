@@ -80,6 +80,9 @@ final class MultiHostTests: XCTestCase {
     let filters = app.buttons["tasks.drawer"]
     let applyFilters = app.buttons["tasks.filters.apply"]
     tap(filters)
+    for brand in ["codex", "agv", "codebuddy", "workbuddy"] {
+      XCTAssertTrue(app.buttons["tasks.agent.\(brand)"].waitForExistence(timeout: 5))
+    }
     let office = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tasks.host.' AND label CONTAINS %@", "办公室")).firstMatch
     tap(office)
     tap(app.buttons["tasks.agent.codex"])
@@ -293,6 +296,12 @@ final class MultiHostTests: XCTestCase {
     tap(app.buttons["ai.sessions.new"])
     XCTAssertTrue(app.navigationBars["新建 AI 任务"].waitForExistence(timeout: 5))
     capture("compose")
+    tap(app.buttons["newSession.agent"])
+    let agv = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Antigravity'")).firstMatch
+    XCTAssertTrue(agv.waitForExistence(timeout: 5))
+    capture("brandMenu")
+    tap(agv)
+    XCTAssertTrue(app.buttons["newSession.agent"].label.contains("AGV"))
     tap(app.buttons["取消"])
 
     // A new list is created for every host. The display preference belongs to the phone.
