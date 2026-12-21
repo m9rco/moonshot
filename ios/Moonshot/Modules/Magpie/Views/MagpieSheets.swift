@@ -380,11 +380,11 @@ struct MagpieSignInSheet: View {
 
                     Section {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("WorkBuddy / WorkBuddy AI").font(.subheadline.weight(.semibold))
-                            Text("WorkBuddy 由社区插件驱动，需在主机终端执行一次交互授权（或使用 WorkBuddy 个人 API Key）：")
+                            Text("WorkBuddy / Antigravity (agy-tui)").font(.subheadline.weight(.semibold))
+                            Text("社区插件驱动的订阅账号需在对应主机终端完成一次交互授权：")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Text("magpie plugin login workbuddy --no-open")
+                            Text("magpie plugin login workbuddy --no-open\nmagpie plugin login agy-tui --no-open")
                                 .font(.caption.monospaced())
                                 .padding(8)
                                 .frame(maxWidth: .infinity, alignment: .leading)

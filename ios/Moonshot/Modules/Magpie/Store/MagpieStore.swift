@@ -40,6 +40,31 @@ final class MagpieStore: ObservableObject {
         activeProfile != nil
     }
 
+    struct WorkbenchQuotaChip: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let percent: Int
+        let hasWarning: Bool
+    }
+
+    var workbenchQuotaChips: [WorkbenchQuotaChip] {
+        snapshot.quotas.filter(\.hasLiveQuota).prefix(4).compactMap { entry in
+            guard let pct = entry.workbenchHeadlinePct else { return nil }
+            let base: String
+            if entry.serviceDisplayName.lowercased().contains("antigravity") {
+                base = "AGY \(entry.shortPlanBadge ?? "")".trimmingCharacters(in: .whitespaces)
+            } else {
+                base = entry.serviceDisplayName
+            }
+            return WorkbenchQuotaChip(
+                id: entry.id,
+                label: base,
+                percent: pct,
+                hasWarning: entry.hasExhaustedWindow
+            )
+        }
+    }
+
     var workbenchSummary: String {
         guard let profile = activeProfile else {
             return "连接 Magpie 网关，实时监控额度与渠道"
@@ -54,11 +79,12 @@ final class MagpieStore: ObservableObject {
         let totalProviders = snapshot.providers.count
         let modelsCount = snapshot.gateway?.models ?? snapshot.providers.reduce(0) { $0 + $1.exposed }
         let calls = snapshot.usage.calls
-        if let lowest = snapshot.quotas.compactMap(\.lowestRemainingPct).min() {
-            return "\(profile.name) · \(enabledProviders)/\(totalProviders) 渠道 · 最低余量 \(Int(lowest.rounded()))%"
-        }
+        let liveQuotaCount = snapshot.quotas.filter(\.hasLiveQuota).count
         if totalProviders > 0 {
-            return "\(profile.name) · \(enabledProviders)/\(totalProviders) 渠道 · \(modelsCount) 模型 · 今日 \(calls) 次调用"
+            if liveQuotaCount > 0 {
+                return "\(enabledProviders)/\(totalProviders) 渠道 · \(modelsCount) 模型 · \(liveQuotaCount) 订阅额度 · 今日 \(calls) 次"
+            }
+            return "\(enabledProviders)/\(totalProviders) 渠道 · \(modelsCount) 模型 · 今日 \(calls) 次调用"
         }
         return "\(profile.name) · \(profile.endpointSummary)"
     }

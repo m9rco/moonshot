@@ -169,8 +169,123 @@ final class MagpieTests: XCTestCase {
         XCTAssertEqual(MagpieFormat.usd(0.0042), "$0.0042")
         XCTAssertEqual(MagpieFormat.usd(1.25), "$1.25")
         XCTAssertEqual(MagpieFormat.currency(12.5, code: "CNY"), "¥12.50")
+        XCTAssertEqual(MagpieFormat.latency(615), "615ms")
+        XCTAssertEqual(MagpieFormat.latency(4514), "4.5s")
 
         let store = MagpieStore(loadSaved: false)
         XCTAssertTrue(store.workbenchSummary.contains("Magpie"))
+    }
+
+    func testQuotaSummaryCondensesPooledAndCreditPoolCards() throws {
+        let json = #"""
+        {
+          "data": [
+            {
+              "provider": "workbuddy",
+              "name": "WorkBuddy",
+              "kind": "subscription",
+              "plan": "Pro",
+              "user": "demo-user",
+              "windows": [
+                {"name": "Credits", "used": 2.33, "remaining": 97.67, "amount": 466.61, "limit": 20000, "aside": true},
+                {"name": "Extra credits", "used": 33.92, "remaining": 66.08, "amount": 15500, "limit": 45700, "aside": true},
+                {"name": "Total credits", "used": 24.30, "remaining": 75.70, "amount": 15966.61, "limit": 65700}
+              ]
+            },
+            {
+              "provider": "sg/agy-tui",
+              "name": "Antigravity (agy TUI) · SG Magpie",
+              "kind": "subscription",
+              "plan": "Google AI Ultra",
+              "user": "ultra@example.com",
+              "from": "SG Magpie",
+              "windows": [
+                {"name": "Claude & GPT · Claude Opus 5.5", "used": 100, "remaining": 0, "pool": "Claude & GPT"},
+                {"name": "Gemini · Gemini Carbon", "used": 13.5, "remaining": 86.5, "pool": "Gemini"},
+                {"name": "Gemini · Gemini Neon", "used": 13.5, "remaining": 86.5, "pool": "Gemini"},
+                {"name": "Gemini · 7 days", "used": 12.9, "remaining": 87.1, "pool": "Gemini", "aside": true},
+                {"name": "Gemini · 5 hours", "used": 13.5, "remaining": 86.5, "pool": "Gemini", "aside": true},
+                {"name": "Claude & GPT · 7 days", "used": 100, "remaining": 0, "pool": "Claude & GPT", "aside": true}
+              ]
+            },
+            {
+              "provider": "relay-x",
+              "name": "Relay X",
+              "kind": "balance",
+              "windows": [],
+              "error": "unlimited key has no balance endpoint"
+            }
+          ]
+        }
+        """#
+
+        let resp = try JSONDecoder().decode(MagpieQuotaListResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(resp.data.count, 3)
+
+        // 1. WorkBuddy -> creditPool layout
+        let wb = resp.data[0]
+        XCTAssertTrue(wb.hasLiveQuota)
+        XCTAssertEqual(wb.serviceDisplayName, "WorkBuddy")
+        XCTAssertEqual(wb.shortPlanBadge, "Pro")
+        XCTAssertEqual(wb.workbenchHeadlinePct, 76)
+        if case let .creditPool(primary, breakdown) = wb.summaryLayout {
+            XCTAssertEqual(primary.shortLabel, "总积分")
+            XCTAssertEqual(MagpieFormat.remainingCredits(primary), "49.7K / 65.7K")
+            XCTAssertEqual(breakdown.map(\.shortLabel), ["基础积分", "附加积分"])
+        } else {
+            XCTFail("Expected .creditPool layout for WorkBuddy")
+        }
+
+        // 2. Antigravity -> pooled layout (Gemini 5h/7d + Claude & GPT 7d, model details tucked away)
+        let agy = resp.data[1]
+        XCTAssertTrue(agy.hasLiveQuota)
+        XCTAssertEqual(agy.serviceDisplayName, "Antigravity")
+        XCTAssertEqual(agy.nodeBadge, "SG")
+        XCTAssertEqual(agy.shortPlanBadge, "Ultra")
+        XCTAssertEqual(agy.workbenchHeadlinePct, 87)
+        XCTAssertTrue(agy.hasExhaustedWindow)
+        if case let .pooled(pools) = agy.summaryLayout {
+            XCTAssertEqual(pools.map(\.poolName), ["Gemini", "Claude & GPT"])
+            XCTAssertEqual(pools[0].meters.map(\.shortLabel), ["5 小时", "7 天"])
+            XCTAssertEqual(pools[0].detailWindows.count, 2)
+            XCTAssertEqual(pools[1].meters.map(\.shortLabel), ["7 天"])
+            XCTAssertEqual(pools[1].detailWindows.count, 1)
+        } else {
+            XCTFail("Expected .pooled layout for Antigravity")
+        }
+
+        // 3. Error-only balance relay -> separated from live quota cards
+        let relay = resp.data[2]
+        XCTAssertFalse(relay.hasLiveQuota)
+
+        // 4. Workbench chips reflect live quotas without false 0% headline
+        let store = MagpieStore(loadSaved: false)
+        store.snapshot.quotas = resp.data
+        let chips = store.workbenchQuotaChips
+        XCTAssertEqual(chips.count, 2)
+        XCTAssertEqual(chips[0].label, "WorkBuddy")
+        XCTAssertEqual(chips[0].percent, 76)
+        XCTAssertFalse(chips[0].hasWarning)
+        XCTAssertEqual(chips[1].label, "AGY Ultra")
+        XCTAssertEqual(chips[1].percent, 87)
+        XCTAssertTrue(chips[1].hasWarning)
+    }
+
+    func testActionableUnsignedPluginsSuppressSiblingEditionWhenSignedIn() throws {
+        let pluginsJSON = #"""
+        {
+          "providers": [],
+          "plugins": [
+            {"id": "workbuddy-ai", "name": "WorkBuddy AI", "spec": "@magpie-community/opencode-workbuddy-auth@latest", "signedIn": false, "models": 18},
+            {"id": "workbuddy", "name": "WorkBuddy", "spec": "@magpie-community/opencode-workbuddy-auth@latest", "signedIn": true, "models": 27},
+            {"id": "other-plugin", "name": "Other Plugin", "spec": "@magpie-community/other@latest", "signedIn": false, "models": 5}
+          ]
+        }
+        """#
+        let resp = try JSONDecoder().decode(MagpieProvidersResponse.self, from: Data(pluginsJSON.utf8))
+        var snap = MagpieDashboardSnapshot()
+        snap.plugins = resp.plugins
+        XCTAssertEqual(snap.actionableUnsignedPlugins.map(\.id), ["other-plugin"])
+        XCTAssertEqual(snap.optionalSiblingPlugins.map(\.id), ["workbuddy-ai"])
     }
 }

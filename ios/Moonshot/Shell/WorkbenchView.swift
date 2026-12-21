@@ -56,19 +56,56 @@ struct WorkbenchView: View {
 
         Section {
           Button { router.selectedTab = .magpie } label: {
-            HStack(spacing: 10) {
-              moduleIcon(.magpie)
-              VStack(alignment: .leading, spacing: 3) {
-                Text("Magpie 额度与网关").font(.subheadline.weight(.medium))
-                Text(magpie.workbenchSummary)
-                  .font(.footnote)
-                  .foregroundStyle(.secondary)
-                  .lineLimit(2)
+            VStack(alignment: .leading, spacing: 8) {
+              HStack(spacing: 10) {
+                moduleIcon(.magpie)
+                VStack(alignment: .leading, spacing: 3) {
+                  HStack(spacing: 6) {
+                    Text("Magpie 额度与网关").font(.subheadline.weight(.medium))
+                    if let profile = magpie.activeProfile {
+                      Text(profile.name)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(MoonshotTab.magpie.accentColor.opacity(0.13), in: Capsule())
+                        .foregroundStyle(MoonshotTab.magpie.accentColor)
+                    }
+                  }
+                  Text(magpie.workbenchSummary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
               }
-              Spacer()
-              Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+
+              let chips = magpie.workbenchQuotaChips
+              if !chips.isEmpty {
+                MagpieFlowLayout(spacing: 6, rowSpacing: 5) {
+                  ForEach(chips) { chip in
+                    let color = MagpieQuotaStyle.color(forRemainingFraction: Double(chip.percent) / 100.0)
+                    HStack(spacing: 4) {
+                      Circle()
+                        .fill(chip.hasWarning ? Color.orange : color)
+                        .frame(width: 5, height: 5)
+                      Text(chip.label)
+                        .foregroundStyle(.secondary)
+                      Text("\(chip.percent)%")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(color)
+                    }
+                    .font(.caption2)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.045), in: Capsule())
+                  }
+                }
+                .padding(.leading, 42)
+              }
             }
-            .padding(.vertical, 1)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
@@ -129,6 +166,10 @@ struct WorkbenchView: View {
       .refreshable {
         if connected != nil { await store.refreshSessions() }
         if magpie.isConfigured { await magpie.refreshAll(silent: true) }
+      }
+      .task(id: router.selectedTab == .hub ? magpie.activeProfile?.id : nil) {
+        guard router.selectedTab == .hub, magpie.isConfigured, magpie.snapshot.updatedAt == nil else { return }
+        await magpie.refreshAll(silent: true)
       }
       .task(id: center.active && router.selectedTab == .hub && sheet == nil ? connected?.id : nil) {
         guard center.active, router.selectedTab == .hub, sheet == nil, let id = connected?.id else { return }

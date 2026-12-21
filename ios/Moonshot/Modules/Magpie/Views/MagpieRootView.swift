@@ -4,12 +4,44 @@ import SwiftUI
 struct MagpieRootView: View {
     @EnvironmentObject private var store: MagpieStore
     @ObservedObject var router: MoonshotRouter
+
     @State private var showManualConnect = false
     @State private var showGatewayPicker = false
     @State private var showSignIn = false
     @State private var showNewKey = false
 
+    @State private var chartMetric: ChartMetric = .tokens
+    @State private var rankingTab: RankingTab = .models
+    @State private var routingQuery = ""
+    @State private var showErrorsOnly = false
+    @State private var expandedRequestIDs: Set<String> = []
+    @State private var showAccountsList = false
+
     private let accent = MoonshotTab.magpie.accentColor
+
+    private enum ChartMetric: String, CaseIterable, Identifiable {
+        case tokens = "Tokens"
+        case calls = "调用"
+        case cost = "费用"
+        var id: String { rawValue }
+    }
+
+    private enum RankingTab: String, CaseIterable, Identifiable {
+        case models = "模型"
+        case providers = "渠道"
+        var id: String { rawValue }
+    }
+
+    private let routingChoices: [(value: String, short: String, title: String)] = [
+        ("", "默认", "默认策略"),
+        ("smart", "智能", "智能 (smart)"),
+        ("fast", "最快", "最快优先 (fast)"),
+        ("order", "顺序", "固定顺序 (order)"),
+        ("rotate", "轮询", "轮询 (rotate)"),
+        ("usage", "按量", "按量均衡 (usage)"),
+        ("pace", "匀速", "按速率 (pace)"),
+        ("drain", "耗尽切", "耗尽切换 (drain)"),
+    ]
 
     var body: some View {
         NavigationStack {
@@ -29,6 +61,11 @@ struct MagpieRootView: View {
                             Label("切换网关", systemImage: "server.rack")
                         }
                         .accessibilityIdentifier("magpie.gateways")
+                    }
+                }
+                ToolbarItem(placement: .principal) {
+                    if let profile = store.activeProfile {
+                        navPrincipalTitle(profile)
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -112,6 +149,45 @@ struct MagpieRootView: View {
         }
     }
 
+    // MARK: - Nav Bar Principal Status Title
+
+    private func navPrincipalTitle(_ profile: MagpieGatewayProfile) -> some View {
+        let enabledCount = store.snapshot.providers.filter(\.isEnabled).count
+        let totalCount = store.snapshot.providers.count
+        let models = store.snapshot.gateway?.models ?? store.snapshot.providers.reduce(0) { $0 + $1.exposed }
+        let healthy = store.errorMessage == nil && store.snapshot.updatedAt != nil
+
+        return VStack(spacing: 1) {
+            Text(profile.name)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(healthy ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
+                if totalCount > 0 {
+                    Text("\(enabledCount)/\(totalCount) 渠道 · \(models) 模型")
+                        .lineLimit(1)
+                } else {
+                    Text(profile.host)
+                        .lineLimit(1)
+                }
+                if profile.useMTLS {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.green)
+                }
+                if let ms = store.snapshot.latencyMs {
+                    Text(MagpieFormat.latency(ms))
+                        .monospacedDigit()
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+        }
+    }
+
     // MARK: - Onboarding
 
     private var onboardingView: some View {
@@ -166,32 +242,30 @@ struct MagpieRootView: View {
     // MARK: - Connected Main Layout
 
     private func connectedContent(_ profile: MagpieGatewayProfile) -> some View {
-        List {
-            Section {
-                statusHeader(profile)
-                Picker("模块", selection: $store.section) {
-                    ForEach(MagpieControlSection.allCases) { item in
-                        Text(item.title).tag(item)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12))
-            }
+        let hasProviderIssue = store.snapshot.providers.contains { $0.isEnabled && !$0.ready }
+
+        return List {
+            MagpieSectionBar(selection: $store.section, providerAlertDot: hasProviderIssue)
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0))
+                .listRowBackground(Color.clear)
 
             if let err = store.errorMessage {
                 Section {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 4) {
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("同步异常").font(.footnote.weight(.semibold))
                             Text(err).font(.caption).foregroundStyle(.secondary)
                         }
-                        Spacer(minLength: 0)
+                        Spacer(minLength: 4)
                         Button("重试") {
                             Task { await store.refreshAll() }
                         }
                         .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                     .padding(.vertical, 2)
                 }
@@ -213,253 +287,258 @@ struct MagpieRootView: View {
         .listStyle(.insetGrouped)
         .listSectionSpacing(12)
         .font(.subheadline)
+        .scrollDismissesKeyboard(.interactively)
         .refreshable {
             await store.refreshAll()
         }
     }
 
-    private func statusHeader(_ profile: MagpieGatewayProfile) -> some View {
-        let enabledCount = store.snapshot.providers.filter(\.isEnabled).count
-        let totalCount = store.snapshot.providers.count
-        let models = store.snapshot.gateway?.models ?? store.snapshot.providers.reduce(0) { $0 + $1.exposed }
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(store.errorMessage == nil && store.snapshot.updatedAt != nil ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(profile.endpointSummary)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if profile.useMTLS {
-                    Label("mTLS", systemImage: "lock.shield.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.green.opacity(0.12), in: Capsule())
-                }
-                if let ms = store.snapshot.latencyMs {
-                    Text("\(ms) ms")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(spacing: 12) {
-                statPill(label: "渠道", value: "\(enabledCount)/\(totalCount)")
-                statPill(label: "暴露模型", value: "\(models)")
-                statPill(label: "密钥", value: "\(store.snapshot.gatewayKeys.filter(\.isEnabled).count)")
-                Spacer(minLength: 0)
-                if let updated = store.snapshot.updatedAt {
-                    Text(updated, style: .time)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func statPill(label: String, value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.caption.weight(.semibold).monospacedDigit())
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Color.secondary.opacity(0.1), in: Capsule())
-    }
-
-    // MARK: - 1. Dashboard Section
+    // MARK: - 1. Dashboard (Quota-First Mobile Hierarchy)
 
     @ViewBuilder
     private var dashboardSections: some View {
+        let activeQuotas = store.snapshot.quotas.filter(\.hasLiveQuota)
+        let noticeQuotas = store.snapshot.quotas.filter { !$0.hasLiveQuota }
+        let unsignedPlugins = store.snapshot.actionableUnsignedPlugins
+
+        // 1) Live Subscription & Balance Quotas — Above the Fold!
         Section {
-            Picker("时间范围", selection: Binding(
-                get: { store.period },
-                set: { next in Task { await store.changePeriod(next) } }
-            )) {
-                ForEach(MagpieUsagePeriod.allCases) { p in
-                    Text(p.label).tag(p)
-                }
-            }
-            .pickerStyle(.segmented)
-            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            if activeQuotas.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "gauge.with.dots.needle.33percent")
+                            .foregroundStyle(.secondary)
+                        Text("暂无订阅或余额额度卡片，可刷新额度或通过 OAuth 登录账号。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await store.forceRefreshQuotas() }
+                        } label: {
+                            Label(store.isRefreshingQuotas ? "刷新中…" : "刷新额度", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isRefreshingQuotas)
 
-            kpiGrid
-                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-
-            if !store.snapshot.usage.series.isEmpty {
-                usageChart
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 10, trailing: 12))
-            }
-        } header: {
-            Text("用量 Dashboard")
-        }
-
-        Section {
-            if store.snapshot.quotas.isEmpty {
-                HStack(spacing: 10) {
-                    Image(systemName: "gauge.with.dots.needle.33percent")
-                        .foregroundStyle(.secondary)
-                    Text("暂无订阅或余额额度卡片，可刷新额度或通过 OAuth 登录账号。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        Button {
+                            showSignIn = true
+                        } label: {
+                            Label("OAuth 登录", systemImage: "person.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
                 .padding(.vertical, 4)
             } else {
-                ForEach(store.snapshot.quotas) { entry in
-                    quotaRow(entry)
+                ForEach(activeQuotas) { entry in
+                    MagpieQuotaCardView(entry: entry, accent: accent)
                 }
             }
 
-            ForEach(store.snapshot.plugins) { plugin in
+            ForEach(unsignedPlugins) { plugin in
                 pluginStatusRow(plugin)
             }
 
-            HStack {
-                Button {
-                    Task { await store.forceRefreshQuotas() }
+            if !noticeQuotas.isEmpty {
+                DisclosureGroup {
+                    ForEach(noticeQuotas) { item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.serviceDisplayName)
+                                .font(.caption.weight(.semibold))
+                            Text(item.error ?? "该渠道未返回独立余额信息，可正常转发调用。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
                 } label: {
-                    Label(store.isRefreshingQuotas ? "刷新中…" : "刷新额度", systemImage: "arrow.triangle.2.circlepath")
-                        .font(.footnote.weight(.medium))
-                }
-                .disabled(store.isRefreshingQuotas)
-                Spacer()
-                Button {
-                    showSignIn = true
-                } label: {
-                    Label("添加 OAuth 账号", systemImage: "person.badge.plus")
-                        .font(.footnote.weight(.medium))
+                    let names = noticeQuotas.map(\.serviceDisplayName).joined(separator: "、")
+                    Label("\(names) 无独立余额查询", systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         } header: {
-            Text("账号额度与插件")
+            HStack {
+                Text("订阅与额度")
+                Spacer()
+                Button {
+                    Task { await store.forceRefreshQuotas() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if store.isRefreshingQuotas {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        Text(store.isRefreshingQuotas ? "刷新中" : "刷新")
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(accent)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isRefreshingQuotas)
+            }
+            .textCase(nil)
         }
 
-        if !store.snapshot.usage.models.isEmpty {
-            Section("热门模型（\(store.period.label)）") {
-                ForEach(store.snapshot.usage.models.prefix(6)) { item in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.subheadline.weight(.medium)).lineLimit(1)
-                            Text("\(item.calls) 次 · \(MagpieFormat.tokens(item.totalTokens)) tokens")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(MagpieFormat.usd(item.cost))
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                    }
+        // 2) Usage Overview (Period Chips + Crisp 2x2 KPI Cards)
+        Section {
+            MagpieKPIGrid(usage: store.snapshot.usage, accent: accent)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+        } header: {
+            HStack(spacing: 8) {
+                Text("用量统计")
+                Spacer(minLength: 4)
+                MagpiePeriodChips(selected: store.period, accent: accent) { next in
+                    Task { await store.changePeriod(next) }
                 }
             }
+            .textCase(nil)
         }
 
-        if !store.snapshot.usage.providers.isEmpty {
-            Section("渠道消耗（\(store.period.label)）") {
-                ForEach(store.snapshot.usage.providers.prefix(6)) { item in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name).font(.subheadline.weight(.medium))
-                            Text("\(item.calls) 次 · 错误 \(item.errors)")
-                                .font(.caption)
+        // 3) Trend Chart (Only when period actually has non-zero activity)
+        if store.snapshot.usage.series.contains(where: { $0.calls > 0 || $0.totalTokens > 0 || $0.cost > 0 }) {
+            Section {
+                usageChart
+                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 12, trailing: 14))
+            }
+        }
+
+        // 4) Unified Models & Providers Breakdown
+        let hasModels = !store.snapshot.usage.models.isEmpty
+        let hasProviders = !store.snapshot.usage.providers.isEmpty
+        if hasModels || hasProviders {
+            let activeTab: RankingTab = {
+                if rankingTab == .models && !hasModels { return .providers }
+                if rankingTab == .providers && !hasProviders { return .models }
+                return rankingTab
+            }()
+            let items = activeTab == .models ? store.snapshot.usage.models : store.snapshot.usage.providers
+            let maxMetric = max(1.0, items.map { $0.cost > 0 ? $0.cost : Double($0.totalTokens > 0 ? $0.totalTokens : $0.calls) }.max() ?? 1.0)
+
+            Section {
+                ForEach(Array(items.prefix(6).enumerated()), id: \.element.id) { index, item in
+                    let val = item.cost > 0 ? item.cost : Double(item.totalTokens > 0 ? item.totalTokens : item.calls)
+                    let ratio = min(max(val / maxMetric, 0.04), 1.0)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Text("\(index + 1)")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(index == 0 ? accent : .secondary)
+                                .frame(width: 18, height: 18)
+                                .background(
+                                    (index == 0 ? accent : Color.secondary).opacity(0.12),
+                                    in: Circle()
+                                )
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Text(
+                                    activeTab == .models
+                                        ? "\(item.calls) 次 · \(MagpieFormat.tokens(item.totalTokens)) tokens"
+                                        : "\(item.calls) 次 · \(MagpieFormat.tokens(item.totalTokens)) tokens" + (item.errors > 0 ? " · 异常 \(item.errors)" : "")
+                                )
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Text(MagpieFormat.usd(item.cost))
+                                .font(.caption.monospacedDigit().weight(.semibold))
                         }
-                        Spacer()
-                        Text(MagpieFormat.usd(item.cost))
-                            .font(.caption.monospacedDigit().weight(.semibold))
+
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.secondary.opacity(0.10))
+                                Capsule()
+                                    .fill(accent.opacity(index == 0 ? 0.85 : 0.45))
+                                    .frame(width: max(4, proxy.size.width * ratio))
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                HStack {
+                    Text("消耗排行（\(store.period.label)）")
+                    Spacer()
+                    if hasModels && hasProviders {
+                        HStack(spacing: 2) {
+                            ForEach(RankingTab.allCases) { tab in
+                                let active = activeTab == tab
+                                Button {
+                                    rankingTab = tab
+                                } label: {
+                                    Text(tab.rawValue)
+                                        .font(.caption2.weight(active ? .semibold : .regular))
+                                        .foregroundStyle(active ? .white : .secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(active ? accent : Color.secondary.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
+                .textCase(nil)
             }
         }
-    }
-
-    private var kpiGrid: some View {
-        let u = store.snapshot.usage
-        let cacheText: String = {
-            if let rate = u.cacheHitRate {
-                return String(format: "%.1f%%", rate * 100)
-            }
-            return "—"
-        }()
-
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-            kpiCard(
-                title: "调用次数",
-                value: "\(u.calls)",
-                subtitle: u.errors > 0 ? "异常 \(u.errors) 次" : "全部正常",
-                icon: "bolt.fill",
-                tint: accent
-            )
-            kpiCard(
-                title: "Token 总量",
-                value: MagpieFormat.tokens(u.totalTokens),
-                subtitle: "入 \(MagpieFormat.tokens(u.input)) · 出 \(MagpieFormat.tokens(u.output))",
-                icon: "text.word.spacing",
-                tint: .blue
-            )
-            kpiCard(
-                title: "估算费用",
-                value: MagpieFormat.usd(u.cost),
-                subtitle: u.unpriced > 0 ? "含 \(u.unpriced) 次未定价" : "按官方价估算",
-                icon: "dollarsign.circle.fill",
-                tint: .green
-            )
-            kpiCard(
-                title: "缓存命中",
-                value: cacheText,
-                subtitle: "读 \(MagpieFormat.tokens(u.cacheRead))",
-                icon: "memorychip.fill",
-                tint: .purple
-            )
-        }
-    }
-
-    private func kpiCard(title: String, value: String, subtitle: String, icon: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.caption).foregroundStyle(tint)
-                Text(title).font(.caption).foregroundStyle(.secondary)
-            }
-            Text(value)
-                .font(.title3.weight(.bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(subtitle)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
     }
 
     private var usageChart: some View {
         let series = store.snapshot.usage.series
-        let hasTokens = series.contains { $0.totalTokens > 0 }
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(hasTokens ? "Token 趋势" : "调用趋势")
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("用量趋势")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Spacer()
-                Text(store.snapshot.usage.bucket == "hour" ? "按小时" : "按天")
+                Text(store.snapshot.usage.bucket == "hour" ? "· 按小时" : "· 按天")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+                Spacer()
+                HStack(spacing: 2) {
+                    ForEach(ChartMetric.allCases) { m in
+                        let selected = chartMetric == m
+                        Button {
+                            chartMetric = m
+                        } label: {
+                            Text(m.rawValue)
+                                .font(.caption2.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    selected ? Color.secondary.opacity(0.18) : Color.clear,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
+
             Chart(series) { point in
+                let yVal: Double = {
+                    switch chartMetric {
+                    case .tokens: return Double(point.totalTokens)
+                    case .calls: return Double(point.calls)
+                    case .cost: return point.cost
+                    }
+                }()
                 BarMark(
                     x: .value("时间", point.label),
-                    y: .value(hasTokens ? "Tokens" : "调用", hasTokens ? point.totalTokens : point.calls)
+                    y: .value(chartMetric.rawValue, yVal)
                 )
                 .foregroundStyle(accent.gradient)
                 .cornerRadius(3)
@@ -470,94 +549,48 @@ struct MagpieRootView: View {
                 }
             }
             .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                     AxisGridLine()
-                    AxisValueLabel().font(.caption2)
-                }
-            }
-            .frame(height: 128)
-        }
-    }
-
-    private func quotaRow(_ entry: MagpieQuotaEntry) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(entry.displayTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                if let plan = entry.plan, !plan.isEmpty {
-                    Text(plan.uppercased())
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(accent.opacity(0.14), in: Capsule())
-                        .foregroundStyle(accent)
-                }
-                if entry.last == true {
-                    Text("当前在用")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.14), in: Capsule())
-                        .foregroundStyle(.green)
-                }
-                Spacer(minLength: 4)
-                if let bal = entry.balance {
-                    Text(MagpieFormat.currency(bal, code: entry.currency))
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.green)
-                }
-            }
-
-            ForEach(entry.windows) { win in
-                let fraction = win.usedFraction
-                let color: Color = fraction >= 0.85 ? .red : (fraction >= 0.65 ? .orange : .green)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack {
-                        Text(win.name).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        if let rem = win.remaining {
-                            Text("余 \(Int(rem.rounded()))%")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(color)
-                        } else if let used = win.used {
-                            Text("已用 \(Int(used.rounded()))%")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(color)
-                        }
-                        if let reset = MagpieFormat.relativeReset(win.resetsAt) {
-                            Text("· \(reset)")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                    AxisValueLabel {
+                        if let num = value.as(Double.self) {
+                            switch chartMetric {
+                            case .tokens: Text(MagpieFormat.tokens(Int(num))).font(.caption2)
+                            case .calls: Text("\(Int(num))").font(.caption2)
+                            case .cost: Text(MagpieFormat.usd(num)).font(.caption2)
+                            }
                         }
                     }
-                    ProgressView(value: fraction)
-                        .tint(color)
                 }
             }
-
-            if let err = entry.error, !err.isEmpty {
-                Text(err)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
-            }
+            .frame(height: 132)
         }
-        .padding(.vertical, 3)
     }
 
-    private func pluginStatusRow(_ plugin: MagpiePluginItem) -> some View {
+    private func pluginStatusRow(_ plugin: MagpiePluginItem, isOptionalSibling: Bool = false) -> some View {
         HStack(spacing: 10) {
             Image(systemName: plugin.signedIn ? "checkmark.seal.fill" : "puzzlepiece.extension.fill")
-                .foregroundStyle(plugin.signedIn ? .green : accent)
+                .foregroundStyle(plugin.signedIn ? .green : (isOptionalSibling ? .secondary : accent))
             VStack(alignment: .leading, spacing: 2) {
                 Text(plugin.name).font(.subheadline.weight(.medium))
-                Text(plugin.signedIn ? "已登录 · \(plugin.models) 个模型" : "插件已就绪（\(plugin.models) 个模型）· 待登录")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(
+                    plugin.signedIn
+                        ? "已登录 · \(plugin.models) 个模型"
+                        : (isOptionalSibling
+                            ? "同插件包可选版本（\(plugin.models) 个模型）· 未启用"
+                            : "插件已就绪（\(plugin.models) 个模型）· 待登录")
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer()
-            if !plugin.signedIn {
+            if plugin.signedIn {
+                Text("已登录")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.green.opacity(0.12), in: Capsule())
+                    .foregroundStyle(.green)
+            } else if !isOptionalSibling {
                 Button("去登录") {
                     showSignIn = true
                 }
@@ -573,65 +606,139 @@ struct MagpieRootView: View {
 
     @ViewBuilder
     private var providersSections: some View {
-        Section("已注册渠道（\(store.snapshot.providers.count)）") {
+        let enabledCount = store.snapshot.providers.filter(\.isEnabled).count
+        let pluginIDs = Set(store.snapshot.plugins.map(\.id))
+
+        Section {
             if store.snapshot.providers.isEmpty {
                 Text("暂无已配置渠道。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(store.snapshot.providers) { provider in
-                    providerCard(provider)
+                    providerCard(provider, isPlugin: pluginIDs.contains(provider.id))
                 }
             }
+        } header: {
+            Text("已注册渠道 · \(enabledCount)/\(store.snapshot.providers.count) 启用")
+                .textCase(nil)
         }
 
         if !store.snapshot.plugins.isEmpty {
+            let signedPlugins = store.snapshot.plugins.filter(\.signedIn)
+            let actionable = store.snapshot.actionableUnsignedPlugins
+            let siblings = store.snapshot.optionalSiblingPlugins
+
             Section("订阅插件") {
-                ForEach(store.snapshot.plugins) { plugin in
+                ForEach(signedPlugins) { plugin in
                     pluginStatusRow(plugin)
+                }
+                ForEach(actionable) { plugin in
+                    pluginStatusRow(plugin)
+                }
+                if !siblings.isEmpty {
+                    DisclosureGroup {
+                        ForEach(siblings) { plugin in
+                            pluginStatusRow(plugin, isOptionalSibling: true)
+                        }
+                    } label: {
+                        Text("同插件包其他未启用版本（\(siblings.count)）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
 
         if !store.snapshot.accounts.isEmpty {
-            Section("全部凭证与账号（\(store.snapshot.accounts.count)）") {
-                ForEach(store.snapshot.accounts) { acct in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(acct.providerName) · \(acct.displayName)")
-                                .font(.subheadline.weight(.medium))
-                            Text("\(acct.kind == "account" ? "订阅账号" : "API Key") · \(acct.pin)")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
+            Section {
+                DisclosureGroup(isExpanded: $showAccountsList) {
+                    ForEach(store.snapshot.accounts) { acct in
+                        HStack(spacing: 10) {
+                            Image(systemName: acct.kind == "account" ? "person.crop.circle.fill" : "key.fill")
+                                .font(.caption)
+                                .foregroundStyle(acct.kind == "account" ? accent : .secondary)
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    (acct.kind == "account" ? accent : Color.secondary).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(acct.providerName)
+                                        .font(.subheadline.weight(.medium))
+                                    if let plan = acct.plan, !plan.isEmpty {
+                                        Text(plan)
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(accent.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(accent)
+                                    }
+                                }
+                                Text(acct.displayName)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Text(acct.on ? "启用" : "停用")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background((acct.on ? Color.green : Color.secondary).opacity(0.12), in: Capsule())
+                                .foregroundStyle(acct.on ? .green : .secondary)
                         }
+                    }
+                } label: {
+                    HStack {
+                        Text("全部凭证与账号")
+                            .font(.subheadline.weight(.medium))
                         Spacer()
-                        Text(acct.on ? "启用" : "停用")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(acct.on ? .green : .secondary)
+                        Text("\(store.snapshot.accounts.count) 项")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
         }
     }
 
-    private func providerCard(_ provider: MagpieProviderItem) -> some View {
+    private func providerCard(_ provider: MagpieProviderItem, isPlugin: Bool) -> some View {
         let isBusy = store.busyProviderIDs.contains(provider.id)
         let isTesting = store.testingProviders.contains(provider.id)
-        let routingModes = ["", "smart", "order", "rotate", "usage", "pace", "fast", "drain"]
+        let isFederated = provider.id == "sg" || provider.chat.contains("/magpie-api") || provider.name.lowercased().contains("magpie")
+        let routingShort = routingChoices.first(where: { $0.value == provider.routing })?.short ?? provider.routing
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 9) {
+            // Row 1: Identity + Status Toggle
+            HStack(alignment: .center, spacing: 9) {
                 Circle()
-                    .fill(provider.isEnabled ? (provider.ready ? Color.green : Color.orange) : Color.secondary)
-                    .frame(width: 9, height: 9)
+                    .fill(provider.isEnabled ? (provider.ready ? Color.green : Color.orange) : Color.secondary.opacity(0.45))
+                    .frame(width: 8, height: 8)
+
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(provider.name).font(.subheadline.weight(.semibold))
+                    HStack(spacing: 5) {
+                        Text(provider.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if isFederated {
+                            providerTag("远程联邦", tint: .blue)
+                        } else if isPlugin {
+                            providerTag("插件订阅", tint: .purple)
+                        }
+                    }
                     Text(provider.host.isEmpty ? provider.id : provider.host)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                Spacer()
+
+                Spacer(minLength: 4)
+
                 Toggle("", isOn: Binding(
                     get: { provider.isEnabled },
                     set: { _ in Task { await store.toggleProvider(provider) } }
@@ -640,7 +747,8 @@ struct MagpieRootView: View {
                 .disabled(isBusy)
             }
 
-            HStack(spacing: 6) {
+            // Row 2: Protocols + Models + Masked Key (Flow Layout — never clips on narrow phones)
+            MagpieFlowLayout(spacing: 6, rowSpacing: 5) {
                 ForEach(provider.speaks, id: \.self) { proto in
                     Text(proto)
                         .font(.caption2.weight(.medium))
@@ -649,17 +757,25 @@ struct MagpieRootView: View {
                         .background(accent.opacity(0.12), in: Capsule())
                         .foregroundStyle(accent)
                 }
+
                 Text("\(provider.exposed)/\(provider.totalModels) 模型")
-                    .font(.caption2)
+                    .font(.caption2.monospacedDigit())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.10), in: Capsule())
                     .foregroundStyle(.secondary)
+
                 if let masked = provider.maskedKey, !masked.isEmpty {
                     Text(masked)
                         .font(.caption2.monospaced())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.08), in: Capsule())
                         .foregroundStyle(.tertiary)
-                        .lineLimit(1)
                 }
             }
 
+            // Optional Test Results Box
             if let results = store.providerTests[provider.id], !results.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(results) { res in
@@ -671,7 +787,7 @@ struct MagpieRootView: View {
                                 .font(.caption.weight(.medium))
                                 .lineLimit(1)
                             Spacer()
-                            Text("\(res.ms) ms")
+                            Text(MagpieFormat.latency(res.ms))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
@@ -684,20 +800,24 @@ struct MagpieRootView: View {
                     }
                 }
                 .padding(8)
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             }
 
+            // Row 3: Clean Action Bar (fits cleanly on 375pt iPhone SE)
             HStack(spacing: 8) {
                 Button {
                     Task { await store.testProvider(provider) }
                 } label: {
-                    if isTesting {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Label("测速", systemImage: "bolt.horizontal.circle")
+                    HStack(spacing: 4) {
+                        if isTesting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "bolt.horizontal.circle")
+                        }
+                        Text("测速").lineLimit(1)
                     }
+                    .font(.caption.weight(.medium))
                 }
-                .font(.caption.weight(.medium))
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(isTesting || isBusy)
@@ -706,30 +826,36 @@ struct MagpieRootView: View {
                     Task { await store.refreshProviderModels(provider) }
                 } label: {
                     Label("刷模型", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
                 }
-                .font(.caption.weight(.medium))
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(isBusy)
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
 
                 Menu {
-                    ForEach(routingModes, id: \.self) { mode in
+                    ForEach(routingChoices, id: \.value) { choice in
                         Button {
-                            Task { await store.updateProviderRouting(provider, routing: mode) }
+                            Task { await store.updateProviderRouting(provider, routing: choice.value) }
                         } label: {
                             HStack {
-                                Text(mode.isEmpty ? "默认策略" : mode)
-                                if provider.routing == mode {
+                                Text(choice.title)
+                                if provider.routing == choice.value {
                                     Image(systemName: "checkmark")
                                 }
                             }
                         }
                     }
                 } label: {
-                    Label(provider.routing.isEmpty ? "策略: 默认" : "策略: \(provider.routing)", systemImage: "arrow.triangle.branch")
-                        .font(.caption.weight(.medium))
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.branch")
+                        Text(routingShort).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9))
+                    }
+                    .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -739,59 +865,138 @@ struct MagpieRootView: View {
         .padding(.vertical, 4)
     }
 
+    private func providerTag(_ title: String, tint: Color) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(tint.opacity(0.12), in: Capsule())
+            .foregroundStyle(tint)
+    }
+
     // MARK: - 3. Routing Groups
 
     @ViewBuilder
     private var routingSections: some View {
-        Section("路由组与自动聚合（\(store.snapshot.routingGroups.count)）") {
-            if store.snapshot.routingGroups.isEmpty {
-                Text("暂无路由组。当多个渠道提供同一模型时，Magpie 会自动聚合容灾路由组。")
+        let query = routingQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let allGroups = store.snapshot.routingGroups
+        let filtered = query.isEmpty ? allGroups : allGroups.filter { group in
+            group.name.lowercased().contains(query)
+                || group.ref.lowercased().contains(query)
+                || group.members.contains { $0.lowercased().contains(query) }
+        }
+        let manualGroups = filtered.filter { !$0.auto }
+        let autoGroups = filtered.filter(\.auto)
+
+        if allGroups.count > 4 {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-            } else {
-                ForEach(store.snapshot.routingGroups) { group in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(group.name).font(.subheadline.weight(.semibold))
-                                    if group.auto {
-                                        Text("自动")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.blue.opacity(0.12), in: Capsule())
-                                            .foregroundStyle(.blue)
-                                    }
-                                }
-                                Text(group.ref)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if !group.auto {
-                                Toggle("", isOn: Binding(
-                                    get: { group.isEnabled },
-                                    set: { _ in Task { await store.toggleRoutingGroup(group) } }
-                                ))
-                                .labelsHidden()
-                            } else {
-                                Image(systemName: group.ready ? "checkmark.circle.fill" : "exclamationmark.circle")
-                                    .foregroundStyle(group.ready ? .green : .orange)
-                            }
-                        }
-
-                        if !group.members.isEmpty {
-                            Text(group.members.joined(separator: " → "))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                                .lineLimit(3)
-                        }
+                TextField("搜索路由组、模型或渠道", text: $routingQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !routingQuery.isEmpty {
+                    Button {
+                        routingQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
                     }
-                    .padding(.vertical, 3)
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+
+        if filtered.isEmpty {
+            Section {
+                Text(allGroups.isEmpty ? "暂无路由组。当多个渠道提供同一模型时，Magpie 会自动聚合容灾路由组。" : "没有匹配「\(routingQuery)」的路由组。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            if !manualGroups.isEmpty {
+                Section("自定义路由组（\(manualGroups.count)）") {
+                    ForEach(manualGroups) { group in
+                        routingGroupRow(group)
+                    }
+                }
+            }
+
+            if !autoGroups.isEmpty {
+                Section("自动容灾聚合（\(autoGroups.count)）") {
+                    ForEach(autoGroups) { group in
+                        routingGroupRow(group)
+                    }
                 }
             }
         }
+    }
+
+    private func routingGroupRow(_ group: MagpieRoutingGroup) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(group.name)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if group.auto {
+                            Text("自动")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Color.blue.opacity(0.12), in: Capsule())
+                                .foregroundStyle(.blue)
+                        }
+                    }
+                    Text(group.ref)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if !group.auto {
+                    Toggle("", isOn: Binding(
+                        get: { group.isEnabled },
+                        set: { _ in Task { await store.toggleRoutingGroup(group) } }
+                    ))
+                    .labelsHidden()
+                } else {
+                    Image(systemName: group.ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(group.ready ? .green : .orange)
+                }
+            }
+
+            if !group.displayMembers.isEmpty {
+                MagpieFlowLayout(spacing: 6, rowSpacing: 5) {
+                    ForEach(group.displayMembers) { member in
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(member.ready ? Color.green : Color.orange)
+                                .frame(width: 5, height: 5)
+                            Text(member.providerLabel)
+                                .font(.caption2.weight(.medium))
+                            if !member.modelLabel.isEmpty {
+                                Text("· \(member.modelLabel)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.045), in: Capsule())
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 3)
     }
 
     // MARK: - 4. Gateway Keys
@@ -806,23 +1011,24 @@ struct MagpieRootView: View {
             } else {
                 ForEach(store.snapshot.gatewayKeys) { item in
                     let busy = store.busyKeyIDs.contains(item.id)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(item.name).font(.subheadline.weight(.semibold))
+                                HStack(spacing: 5) {
+                                    Text(item.name)
+                                        .font(.subheadline.weight(.semibold))
                                     if item.isAdmin {
                                         Text("ADMIN")
                                             .font(.caption2.weight(.bold))
                                             .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
+                                            .padding(.vertical, 1.5)
                                             .background(accent.opacity(0.15), in: Capsule())
                                             .foregroundStyle(accent)
                                     } else if item.readOnly {
                                         Text("只读")
                                             .font(.caption2.weight(.semibold))
                                             .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
+                                            .padding(.vertical, 1.5)
                                             .background(Color.secondary.opacity(0.15), in: Capsule())
                                     }
                                 }
@@ -840,17 +1046,18 @@ struct MagpieRootView: View {
                                 .disabled(busy)
                             } else {
                                 Label("受保护", systemImage: "lock.fill")
-                                    .font(.caption2)
+                                    .font(.caption2.weight(.medium))
                                     .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.secondary.opacity(0.10), in: Capsule())
                             }
                         }
 
-                        HStack(spacing: 12) {
-                            Text("今日 \(item.spendTodayCalls) 次 · \(MagpieFormat.usd(item.spendTodayCost))")
-                            Text("本月 \(item.spendMonthCalls) 次 · \(MagpieFormat.usd(item.spendMonthCost))")
+                        HStack(spacing: 8) {
+                            keySpendPill(title: "今日", calls: item.spendTodayCalls, cost: item.spendTodayCost)
+                            keySpendPill(title: "本月", calls: item.spendMonthCalls, cost: item.spendMonthCost)
                         }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 3)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -868,9 +1075,15 @@ struct MagpieRootView: View {
             Button {
                 showNewKey = true
             } label: {
-                Label("创建新的客户端网关密钥", systemImage: "plus.circle.fill")
-                    .font(.subheadline.weight(.medium))
+                HStack {
+                    Spacer()
+                    Label("新建客户端网关密钥", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                }
+                .padding(.vertical, 2)
             }
+            .foregroundStyle(accent)
         } header: {
             Text("网关密钥（\(store.snapshot.gatewayKeys.count)）")
         } footer: {
@@ -878,71 +1091,158 @@ struct MagpieRootView: View {
         }
     }
 
+    private func keySpendPill(title: String, calls: Int, cost: Double) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 2)
+            Text("\(calls) 次 · \(MagpieFormat.usd(cost))")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
     // MARK: - 5. Recent Requests
 
     @ViewBuilder
     private var requestsSections: some View {
-        Section {
-            Picker("时间范围", selection: Binding(
-                get: { store.period },
-                set: { next in Task { await store.changePeriod(next) } }
-            )) {
-                ForEach(MagpieUsagePeriod.allCases) { p in
-                    Text(p.label).tag(p)
-                }
-            }
-            .pickerStyle(.segmented)
-            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+        let allRows = store.snapshot.requests
+        let errorCount = allRows.filter(\.isError).count
+        let visibleRows = showErrorsOnly ? allRows.filter(\.isError) : allRows
 
-            if store.snapshot.requests.isEmpty {
-                Text("该时间段内暂无请求记录。")
+        Section {
+            if visibleRows.isEmpty {
+                Text(showErrorsOnly ? "该时间段内暂无异常请求。" : "该时间段内暂无请求记录。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(store.snapshot.requests) { row in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            Text(row.status > 0 ? "\(row.status)" : "ERR")
-                                .font(.caption2.bold().monospacedDigit())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background((row.isError ? Color.red : Color.green).opacity(0.14), in: Capsule())
-                                .foregroundStyle(row.isError ? .red : .green)
-                            Text(row.displayModel)
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(row.latencyMs) ms")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-
-                        HStack(spacing: 8) {
-                            Text(row.displayProvider)
-                            if row.inputTokens > 0 || row.outputTokens > 0 {
-                                Text("· \(MagpieFormat.tokens(row.inputTokens))→\(MagpieFormat.tokens(row.outputTokens))")
+                ForEach(visibleRows) { row in
+                    let expanded = expandedRequestIDs.contains(row.id)
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            if expanded {
+                                expandedRequestIDs.remove(row.id)
+                            } else {
+                                expandedRequestIDs.insert(row.id)
                             }
-                            if row.cost > 0 {
-                                Text("· \(MagpieFormat.usd(row.cost))")
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(row.status > 0 ? "\(row.status)" : "ERR")
+                                    .font(.caption2.bold().monospacedDigit())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background((row.isError ? Color.red : Color.green).opacity(0.14), in: Capsule())
+                                    .foregroundStyle(row.isError ? .red : .green)
+                                Text(row.displayModel)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(MagpieFormat.latency(row.latencyMs))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            Text(MagpieFormat.shortTime(row.timestamp))
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
 
-                        if let err = row.error, !err.isEmpty {
-                            Text(err)
-                                .font(.caption2)
-                                .foregroundStyle(.red)
-                                .lineLimit(2)
+                            HStack(spacing: 5) {
+                                Text(row.displayProvider)
+                                    .lineLimit(1)
+                                if row.inputTokens > 0 || row.outputTokens > 0 {
+                                    Text("· \(MagpieFormat.tokens(row.inputTokens))→\(MagpieFormat.tokens(row.outputTokens))")
+                                        .monospacedDigit()
+                                }
+                                if row.cost > 0 {
+                                    Text("· \(MagpieFormat.usd(row.cost))")
+                                        .monospacedDigit()
+                                }
+                                Spacer(minLength: 4)
+                                Text(MagpieFormat.shortTime(row.timestamp))
+                                    .monospacedDigit()
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+
+                            if let err = row.error, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                                    .lineLimit(expanded ? 8 : 2)
+                            }
+
+                            if expanded {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Divider()
+                                    if !row.model.isEmpty {
+                                        detailPair("原始模型", row.model)
+                                    }
+                                    if !row.endpoint.isEmpty {
+                                        detailPair("接口", row.endpoint)
+                                    }
+                                    if let agent = row.agentName, !agent.isEmpty {
+                                        detailPair("调用方", agent)
+                                    } else if !row.agent.isEmpty {
+                                        detailPair("调用方", row.agent)
+                                    }
+                                    if row.cacheRead > 0 || row.cacheWrite > 0 {
+                                        detailPair("缓存", "读 \(MagpieFormat.tokens(row.cacheRead)) · 写 \(MagpieFormat.tokens(row.cacheWrite))")
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
                         }
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 2)
+                    .buttonStyle(.plain)
                 }
             }
         } header: {
-            Text("近期请求日志（共 \(store.snapshot.totalRequests) 条）")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("请求日志（共 \(store.snapshot.totalRequests) 条）")
+                    Spacer()
+                    if errorCount > 0 || showErrorsOnly {
+                        Button {
+                            showErrorsOnly.toggle()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Circle().fill(Color.red).frame(width: 5, height: 5)
+                                Text("仅异常 (\(errorCount))")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(showErrorsOnly ? .white : .red)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(showErrorsOnly ? Color.red : Color.red.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                MagpiePeriodChips(selected: store.period, accent: accent) { next in
+                    Task { await store.changePeriod(next) }
+                }
+            }
+            .textCase(nil)
+            .padding(.bottom, 2)
+        }
+    }
+
+    private func detailPair(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .frame(width: 52, alignment: .leading)
+            Text(value)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
         }
     }
 
@@ -953,63 +1253,5 @@ struct MagpieRootView: View {
             return
         }
         store.incomingInvite = invite
-    }
-}
-
-// MARK: - Formatting Helpers
-
-enum MagpieFormat {
-    static func tokens(_ n: Int) -> String {
-        if n >= 1_000_000 {
-            return String(format: "%.1fM", Double(n) / 1_000_000.0)
-        }
-        if n >= 1_000 {
-            return String(format: "%.1fK", Double(n) / 1_000.0)
-        }
-        return "\(n)"
-    }
-
-    static func usd(_ value: Double) -> String {
-        if value == 0 { return "$0.00" }
-        if value < 0.01 { return String(format: "$%.4f", value) }
-        return String(format: "$%.2f", value)
-    }
-
-    static func currency(_ value: Double, code: String?) -> String {
-        let upper = (code ?? "USD").uppercased()
-        if upper == "CNY" || upper == "RMB" || upper == "¥" {
-            return String(format: "¥%.2f", value)
-        }
-        return usd(value)
-    }
-
-    static func shortTime(_ iso: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)
-        guard let date else { return String(iso.prefix(16)) }
-        let out = DateFormatter()
-        out.dateFormat = "MM-dd HH:mm"
-        return out.string(from: date)
-    }
-
-    static func relativeReset(_ iso: String?) -> String? {
-        guard let iso, !iso.isEmpty else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else {
-            return nil
-        }
-        let delta = Int(date.timeIntervalSinceNow)
-        if delta <= 0 { return "即将重置" }
-        let hours = delta / 3600
-        let minutes = (delta % 3600) / 60
-        if hours >= 24 {
-            return "\(hours / 24)天\(hours % 24)时后重置"
-        }
-        if hours > 0 {
-            return "\(hours)时\(minutes)分后重置"
-        }
-        return "\(max(1, minutes))分后重置"
     }
 }

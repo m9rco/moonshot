@@ -281,6 +281,9 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
     let label: String?
     let plan: String?
     let pin: String?
+    let from: String?
+    let asOf: String?
+    let readAt: String?
     let balance: Double?
     let currency: String?
     let windows: [MagpieQuotaWindow]
@@ -292,18 +295,139 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         pin ?? "\(provider)/\(user ?? label ?? name)"
     }
 
+    var hasLiveQuota: Bool {
+        balance != nil || !windows.isEmpty
+    }
+
     var displayTitle: String {
         if let label, !label.isEmpty { return label }
         if let user, !user.isEmpty { return "\(name) · \(user)" }
         return name.isEmpty ? provider : name
     }
 
+    /// Concise service title suitable for narrow mobile card headers.
+    var serviceDisplayName: String {
+        var base = name.isEmpty ? provider : name
+        if let from, !from.isEmpty {
+            base = base.replacingOccurrences(of: " · \(from)", with: "")
+            base = base.replacingOccurrences(of: " - \(from)", with: "")
+        }
+        base = base.replacingOccurrences(of: " (agy TUI)", with: "")
+        base = base.replacingOccurrences(of: " (agy CLI)", with: "")
+        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? provider : trimmed
+    }
+
+    /// Short federated node badge (e.g. "SG Magpie" -> "SG").
+    var nodeBadge: String? {
+        guard let from, !from.isEmpty else { return nil }
+        let cleaned = from
+            .replacingOccurrences(of: " Magpie", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? from : cleaned
+    }
+
+    /// Short plan badge (e.g. "Google AI Ultra" -> "Ultra", "Pro" -> "Pro").
+    var shortPlanBadge: String? {
+        guard let plan, !plan.isEmpty else { return nil }
+        let cleaned = plan
+            .replacingOccurrences(of: "Google AI ", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? plan : cleaned
+    }
+
+    var accountSubtitle: String? {
+        if let user, !user.isEmpty { return user }
+        if let label, !label.isEmpty, label != serviceDisplayName { return label }
+        return nil
+    }
+
+    var freshnessTimestamp: String? {
+        if let asOf, !asOf.isEmpty { return asOf }
+        if let readAt, !readAt.isEmpty { return readAt }
+        return nil
+    }
+
     var lowestRemainingPct: Double? {
-        windows.compactMap(\.remaining).min()
+        windows.compactMap(\.effectiveRemainingPct).min()
+    }
+
+    /// Structured summary distilled for compact mobile display.
+    var summaryLayout: MagpieQuotaSummaryLayout {
+        let pooledWindows = windows.filter { !($0.pool ?? "").isEmpty }
+        if !pooledWindows.isEmpty {
+            var poolOrder: [String] = []
+            var byPool: [String: [MagpieQuotaWindow]] = [:]
+            // Prefer aside order first (e.g., Gemini before Claude & GPT) so primary pools stay natural.
+            for win in pooledWindows where win.aside == true {
+                let pool = win.pool ?? ""
+                if !poolOrder.contains(pool) { poolOrder.append(pool) }
+            }
+            for win in pooledWindows {
+                let pool = win.pool ?? ""
+                if !poolOrder.contains(pool) { poolOrder.append(pool) }
+                byPool[pool, default: []].append(win)
+            }
+
+            let pools: [MagpieQuotaPoolSummary] = poolOrder.compactMap { pool in
+                guard let items = byPool[pool], !items.isEmpty else { return nil }
+                let asideItems = items.filter { $0.aside == true }.sorted { lhs, rhs in
+                    lhs.windowSortRank < rhs.windowSortRank
+                }
+                let modelItems = items.filter { $0.aside != true }
+                let meters = asideItems.isEmpty ? Array(modelItems.prefix(2)) : asideItems
+                return MagpieQuotaPoolSummary(
+                    poolName: pool,
+                    meters: meters,
+                    detailWindows: modelItems
+                )
+            }
+            return .pooled(pools)
+        }
+
+        let primary = windows.filter { $0.aside != true }
+        let aside = windows.filter { $0.aside == true }
+        if primary.count == 1, !aside.isEmpty {
+            return .creditPool(primary: primary[0], breakdown: aside)
+        }
+
+        let flat = primary.isEmpty ? windows : primary
+        let extra = primary.isEmpty ? [] : aside
+        return .flat(primary: flat, extra: extra)
+    }
+
+    /// Headline remaining percentage for compact Workbench pills (avoids showing 0% when another active pool has ample quota).
+    var workbenchHeadlinePct: Int? {
+        switch summaryLayout {
+        case let .creditPool(primary, _):
+            return primary.effectiveRemainingPct.map { Int($0.rounded()) }
+        case let .pooled(pools):
+            // Prefer the highest available pool's primary meter so multi-pool accounts reflect usable headroom.
+            let poolPcts = pools.compactMap { $0.meters.first?.effectiveRemainingPct }
+            guard let best = poolPcts.max() else { return nil }
+            return Int(best.rounded())
+        case let .flat(primary, _):
+            guard let minPct = primary.compactMap(\.effectiveRemainingPct).min() else { return nil }
+            return Int(minPct.rounded())
+        }
+    }
+
+    /// Whether any pool or primary window on this card is exhausted (<= 5% remaining).
+    var hasExhaustedWindow: Bool {
+        switch summaryLayout {
+        case let .pooled(pools):
+            return pools.contains { pool in
+                pool.meters.contains { ($0.effectiveRemainingPct ?? 100) <= 5 }
+            }
+        case let .creditPool(primary, _):
+            return (primary.effectiveRemainingPct ?? 100) <= 5
+        case let .flat(primary, _):
+            return primary.contains { ($0.effectiveRemainingPct ?? 100) <= 5 }
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case provider, name, kind, user, label, plan, pin, balance, currency, windows, error, lastServedAt, last
+        case provider, name, kind, user, label, plan, pin, from, asOf, readAt, balance, currency, windows, error, lastServedAt, last
     }
 
     init(
@@ -314,6 +438,9 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         label: String? = nil,
         plan: String? = nil,
         pin: String? = nil,
+        from: String? = nil,
+        asOf: String? = nil,
+        readAt: String? = nil,
         balance: Double? = nil,
         currency: String? = nil,
         windows: [MagpieQuotaWindow] = [],
@@ -328,6 +455,9 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         self.label = label
         self.plan = plan
         self.pin = pin
+        self.from = from
+        self.asOf = asOf
+        self.readAt = readAt
         self.balance = balance
         self.currency = currency
         self.windows = windows
@@ -345,6 +475,9 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         label = try? c.decode(String.self, forKey: .label)
         plan = try? c.decode(String.self, forKey: .plan)
         pin = try? c.decode(String.self, forKey: .pin)
+        from = try? c.decode(String.self, forKey: .from)
+        asOf = try? c.decode(String.self, forKey: .asOf)
+        readAt = try? c.decode(String.self, forKey: .readAt)
         balance = try? c.decode(Double.self, forKey: .balance)
         currency = try? c.decode(String.self, forKey: .currency)
         windows = (try? c.decode([MagpieQuotaWindow].self, forKey: .windows)) ?? []
@@ -354,15 +487,39 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
     }
 }
 
+struct MagpieQuotaPoolSummary: Identifiable, Equatable {
+    let poolName: String
+    let meters: [MagpieQuotaWindow]
+    let detailWindows: [MagpieQuotaWindow]
+
+    var id: String { poolName }
+}
+
+enum MagpieQuotaSummaryLayout: Equatable {
+    case pooled([MagpieQuotaPoolSummary])
+    case creditPool(primary: MagpieQuotaWindow, breakdown: [MagpieQuotaWindow])
+    case flat(primary: [MagpieQuotaWindow], extra: [MagpieQuotaWindow])
+}
+
 struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
     let name: String
     let used: Double?
     let remaining: Double?
     let resetsAt: String?
     let limit: Double?
+    let amount: Double?
+    let display: String?
     let unit: String?
+    let pool: String?
+    let aside: Bool?
 
-    var id: String { "\(name)-\(resetsAt ?? "")" }
+    var id: String { "\(name)-\(resetsAt ?? "")-\(aside == true ? "a" : "m")" }
+
+    var effectiveRemainingPct: Double? {
+        if let remaining { return min(max(remaining, 0), 100) }
+        if let used { return min(max(100.0 - used, 0), 100) }
+        return nil
+    }
 
     var usedFraction: Double {
         if let used { return min(max(used / 100.0, 0), 1) }
@@ -370,8 +527,65 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
         return 0
     }
 
+    var remainingFraction: Double {
+        min(max(1.0 - usedFraction, 0), 1)
+    }
+
+    /// Clean label with redundant pool prefix removed and standard time/credit labels localized.
+    var shortLabel: String {
+        var raw = name
+        if let pool, !pool.isEmpty {
+            let prefix = "\(pool) · "
+            if raw.hasPrefix(prefix) {
+                raw = String(raw.dropFirst(prefix.count))
+            }
+        }
+        switch raw.lowercased() {
+        case "5 hours", "5h": return "5 小时"
+        case "7 days", "7d", "weekly": return "7 天"
+        case "24 hours", "1 day", "daily": return "24 小时"
+        case "total credits": return "总积分"
+        case "credits": return "基础积分"
+        case "extra credits": return "附加积分"
+        default: return raw
+        }
+    }
+
+    /// Sort priority so shorter rolling windows (5h) appear before longer ones (7d).
+    var windowSortRank: Int {
+        let lower = shortLabel.lowercased()
+        if lower.contains("5 小时") || lower.contains("5h") || lower.contains("hour") { return 0 }
+        if lower.contains("24") || lower.contains("day") && !lower.contains("7") { return 1 }
+        if lower.contains("7 天") || lower.contains("7d") || lower.contains("week") { return 2 }
+        return 3
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case name, used, remaining, resetsAt, limit, unit
+        case name, used, remaining, resetsAt, limit, amount, display, unit, pool, aside
+    }
+
+    init(
+        name: String,
+        used: Double? = nil,
+        remaining: Double? = nil,
+        resetsAt: String? = nil,
+        limit: Double? = nil,
+        amount: Double? = nil,
+        display: String? = nil,
+        unit: String? = nil,
+        pool: String? = nil,
+        aside: Bool? = nil
+    ) {
+        self.name = name
+        self.used = used
+        self.remaining = remaining
+        self.resetsAt = resetsAt
+        self.limit = limit
+        self.amount = amount
+        self.display = display
+        self.unit = unit
+        self.pool = pool
+        self.aside = aside
     }
 }
 
@@ -902,10 +1116,39 @@ struct MagpieRoutingGroupsResponse: Decodable, Equatable {
 }
 
 struct MagpieRoutingGroup: Identifiable, Decodable, Equatable {
+    struct MemberBrief: Decodable, Equatable {
+        let id: String
+        let provider: String
+        let name: String
+        let model: String
+        let ready: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case id, provider, name, model, ready
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = (try? c.decode(String.self, forKey: .id)) ?? ""
+            provider = (try? c.decode(String.self, forKey: .provider)) ?? ""
+            name = (try? c.decode(String.self, forKey: .name)) ?? provider
+            model = (try? c.decode(String.self, forKey: .model)) ?? id
+            ready = (try? c.decode(Bool.self, forKey: .ready)) ?? true
+        }
+    }
+
+    struct DisplayMember: Identifiable, Equatable {
+        let id: String
+        let providerLabel: String
+        let modelLabel: String
+        let ready: Bool
+    }
+
     let id: String
     let name: String
     let ref: String
     let members: [String]
+    let memberInfo: [MemberBrief]
     let auto: Bool
     let ready: Bool
     let off: Bool
@@ -914,8 +1157,28 @@ struct MagpieRoutingGroup: Identifiable, Decodable, Equatable {
 
     var isEnabled: Bool { !off }
 
+    var displayMembers: [DisplayMember] {
+        if !memberInfo.isEmpty {
+            return memberInfo.map {
+                DisplayMember(
+                    id: $0.id.isEmpty ? "\($0.provider)/\($0.model)" : $0.id,
+                    providerLabel: $0.name.isEmpty ? $0.provider : $0.name,
+                    modelLabel: $0.model,
+                    ready: $0.ready
+                )
+            }
+        }
+        return members.map { raw in
+            let parts = raw.split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                return DisplayMember(id: raw, providerLabel: parts[0], modelLabel: parts[1], ready: ready)
+            }
+            return DisplayMember(id: raw, providerLabel: raw, modelLabel: "", ready: ready)
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, name, ref, members, auto, ready, off, routing, pick
+        case id, name, ref, members, memberInfo, auto, ready, off, routing, pick
     }
 
     init(from decoder: Decoder) throws {
@@ -924,6 +1187,7 @@ struct MagpieRoutingGroup: Identifiable, Decodable, Equatable {
         name = (try? c.decode(String.self, forKey: .name)) ?? id
         ref = (try? c.decode(String.self, forKey: .ref)) ?? "group/\(id)"
         members = (try? c.decode([String].self, forKey: .members)) ?? []
+        memberInfo = (try? c.decode([MemberBrief].self, forKey: .memberInfo)) ?? []
         auto = (try? c.decode(Bool.self, forKey: .auto)) ?? false
         ready = (try? c.decode(Bool.self, forKey: .ready)) ?? true
         off = (try? c.decode(Bool.self, forKey: .off)) ?? false
@@ -1040,4 +1304,21 @@ struct MagpieDashboardSnapshot: Equatable {
     var gatewayKeys: [MagpieGatewayKeyItem] = []
     var latencyMs: Int?
     var updatedAt: Date?
+
+    /// Unsigned plugins whose package (`spec`) does not already have another signed-in sibling edition
+    /// (e.g. hides unsigned international `workbuddy-ai` once CN `workbuddy` from the same package is signed in).
+    var actionableUnsignedPlugins: [MagpiePluginItem] {
+        let signedSpecs = Set(plugins.filter { $0.signedIn && !$0.spec.isEmpty }.map(\.spec))
+        return plugins.filter { plugin in
+            !plugin.signedIn && !signedSpecs.contains(plugin.spec)
+        }
+    }
+
+    /// Unsigned regional/sibling editions whose parent plugin package is already signed in under another ID.
+    var optionalSiblingPlugins: [MagpiePluginItem] {
+        let signedSpecs = Set(plugins.filter { $0.signedIn && !$0.spec.isEmpty }.map(\.spec))
+        return plugins.filter { plugin in
+            !plugin.signedIn && signedSpecs.contains(plugin.spec)
+        }
+    }
 }
