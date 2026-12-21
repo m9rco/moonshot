@@ -57,6 +57,7 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   @Published private(set) var errorMessage: String?
   @Published var destination: TaskDestination?
   @Published var openRadarRequested = false
+  @Published var openMagpieRequested = false
   var wantsTaskCenter: Bool { destination != nil }
 
   init(defaults: UserDefaults = .standard, removeRequests: @escaping ([String]) -> Void = { ids in
@@ -186,6 +187,10 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
       openRadarRequested = true
       return
     }
+    if category == MagpieStore.resetNotificationCategory, action == UNNotificationDefaultActionIdentifier {
+      openMagpieRequested = true
+      return
+    }
     guard category == Self.category, action == UNNotificationDefaultActionIdentifier else { return }
     let parts = identifier.split(separator: ".")
     guard parts.count == 2, let token = UUID(uuidString: String(parts[0])),
@@ -212,7 +217,7 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
   }
 
   func presentation(for category: String) -> UNNotificationPresentationOptions {
-    if category == RadarStore.notificationCategory {
+    if category == RadarStore.notificationCategory || category == MagpieStore.resetNotificationCategory {
       return [.banner, .list, .sound]
     }
     return enabled && category == Self.category ? [.banner, .list, .sound] : []

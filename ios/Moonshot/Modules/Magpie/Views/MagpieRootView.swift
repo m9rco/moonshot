@@ -16,6 +16,9 @@ struct MagpieRootView: View {
     @State private var showErrorsOnly = false
     @State private var expandedRequestIDs: Set<String> = []
     @State private var showAccountsList = false
+    @State private var resetQueueSort: MagpieResetQueueSort = .burnPriority
+    @State private var showAllResetItems = false
+    @State private var sortQuotasByReset = false
 
     private let accent = MoonshotTab.magpie.accentColor
 
@@ -297,9 +300,90 @@ struct MagpieRootView: View {
 
     @ViewBuilder
     private var dashboardSections: some View {
-        let activeQuotas = store.snapshot.quotas.filter(\.hasLiveQuota)
+        let rawActiveQuotas = store.snapshot.quotas.filter(\.hasLiveQuota)
+        let activeQuotas: [MagpieQuotaEntry] = {
+            guard sortQuotasByReset else { return rawActiveQuotas }
+            return rawActiveQuotas.sorted { lhs, rhs in
+                switch (lhs.soonestActiveResetDate(), rhs.soonestActiveResetDate()) {
+                case let (l?, r?): return l < r
+                case (_?, nil): return true
+                case (nil, _?): return false
+                case (nil, nil): return lhs.serviceDisplayName < rhs.serviceDisplayName
+                }
+            }
+        }()
+        let resetQueue = MagpieResetQueueItem.buildQueue(from: rawActiveQuotas, sort: resetQueueSort)
         let noticeQuotas = store.snapshot.quotas.filter { !$0.hasLiveQuota }
         let unsignedPlugins = store.snapshot.actionableUnsignedPlugins
+
+        // 0) Reset Burn-Down Sprint Queue (Use-Before-Reset Priority)
+        if !resetQueue.isEmpty {
+            let visibleResetItems = showAllResetItems ? resetQueue : Array(resetQueue.prefix(4))
+            Section {
+                ForEach(Array(visibleResetItems.enumerated()), id: \.element.id) { index, item in
+                    MagpieResetSprintRow(
+                        item: item,
+                        rank: index + 1,
+                        isReminderScheduled: store.scheduledReminderIDs.contains(item.notificationIdentifier),
+                        accent: accent
+                    ) {
+                        Task { await store.toggleResetReminder(for: item) }
+                    }
+                }
+
+                if resetQueue.count > 4 {
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            showAllResetItems.toggle()
+                        }
+                    } label: {
+                        HStack {
+                            Text(showAllResetItems ? "收起其余窗口" : "展开全部 \(resetQueue.count) 个待重置窗口")
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Image(systemName: showAllResetItems ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "flame.fill")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.orange)
+                        Text("重置清仓建议")
+                    }
+                    Spacer(minLength: 4)
+                    HStack(spacing: 2) {
+                        ForEach(MagpieResetQueueSort.allCases) { mode in
+                            let selected = resetQueueSort == mode
+                            Button {
+                                guard resetQueueSort != mode else { return }
+                                Haptics.selection()
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    resetQueueSort = mode
+                                }
+                            } label: {
+                                Text(mode.rawValue)
+                                    .font(.caption2.weight(selected ? .semibold : .regular))
+                                    .foregroundStyle(selected ? .white : .secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(selected ? accent : Color.secondary.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .textCase(nil)
+            } footer: {
+                Text("进度条竖线代表本周期剩余时间占比；彩色条超出竖线越多，越建议重置前优先用完。点右侧铃铛可设重置前清仓提醒。")
+                    .font(.caption2)
+            }
+        }
 
         // 1) Live Subscription & Balance Quotas — Above the Fold!
         Section {
@@ -362,9 +446,32 @@ struct MagpieRootView: View {
                 }
             }
         } header: {
-            HStack {
+            HStack(spacing: 8) {
                 Text("订阅与额度")
                 Spacer()
+                if rawActiveQuotas.count > 1 {
+                    Button {
+                        Haptics.selection()
+                        withAnimation(.snappy(duration: 0.2)) {
+                            sortQuotasByReset.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(sortQuotasByReset ? "按重置排" : "默认顺序")
+                                .font(.caption2.weight(.medium))
+                        }
+                        .foregroundStyle(sortQuotasByReset ? accent : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(
+                            (sortQuotasByReset ? accent.opacity(0.13) : Color.secondary.opacity(0.10)),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     Task { await store.forceRefreshQuotas() }
                 } label: {

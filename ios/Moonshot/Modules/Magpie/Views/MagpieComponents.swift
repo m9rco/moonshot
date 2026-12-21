@@ -132,10 +132,11 @@ struct MagpiePeriodChips: View {
     }
 }
 
-// MARK: - Slim Remaining Quota Progress Bar
+// MARK: - Slim Remaining Quota Progress Bar (With Optional Time-Pace Marker)
 
 struct MagpieRemainingBar: View {
     let remainingFraction: Double
+    var timeRemainingFraction: Double? = nil
     var height: CGFloat = 5
 
     private var tint: Color {
@@ -143,20 +144,39 @@ struct MagpieRemainingBar: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let clamped = min(max(remainingFraction, 0), 1)
-            let fillWidth = clamped > 0 ? max(height, proxy.size.width * clamped) : 0
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(clamped <= 0.01 ? Color.red.opacity(0.16) : Color.secondary.opacity(0.16))
-                if fillWidth > 0 {
-                    Capsule()
-                        .fill(tint.gradient)
-                        .frame(width: min(proxy.size.width, fillWidth))
+        let clamped = min(max(remainingFraction, 0), 1)
+        let clampedTime: Double? = timeRemainingFraction.map { min(max($0, 0.03), 0.97) }
+
+        Capsule()
+            .fill(clamped <= 0.01 ? Color.red.opacity(0.16) : Color.secondary.opacity(0.16))
+            .frame(height: height)
+            .overlay(alignment: .leading) {
+                GeometryReader { proxy in
+                    let fillWidth = clamped > 0 ? max(height, proxy.size.width * clamped) : 0
+                    ZStack(alignment: .leading) {
+                        if fillWidth > 0 {
+                            Capsule()
+                                .fill(tint.gradient)
+                                .frame(width: min(proxy.size.width, fillWidth), height: height)
+                        }
+                        if let t = clampedTime {
+                            // Subtle vertical pace tick indicating how much time remains in this reset cycle.
+                            // Colored fill extending past this tick = surplus quota you can burn before reset.
+                            Capsule()
+                                .fill(Color(uiColor: .systemBackground))
+                                .frame(width: 4, height: height + 4)
+                                .overlay {
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.72))
+                                        .frame(width: 2, height: height + 3)
+                                }
+                                .offset(x: max(0, min(proxy.size.width - 4, proxy.size.width * t - 2)))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 }
             }
-        }
-        .frame(height: height)
+            .padding(.vertical, clampedTime != nil ? 2 : 0)
     }
 }
 
@@ -206,6 +226,16 @@ enum MagpieQuotaStyle {
         if lower.contains("pro") { return accent }
         if lower.contains("plus") { return .blue }
         return .secondary
+    }
+
+    static func urgencyStyle(_ urgency: MagpieResetUrgency, accent: Color) -> (icon: String, tint: Color) {
+        switch urgency {
+        case .sprint: return ("flame.fill", .orange)
+        case .useFirst: return ("bolt.fill", .indigo)
+        case .steady: return ("checkmark.circle.fill", Color(red: 0.04, green: 0.62, blue: 0.42))
+        case .tight: return ("hourglass", .orange)
+        case .depleted: return ("checkmark.seal.fill", .teal)
+        }
     }
 }
 
@@ -361,7 +391,8 @@ struct MagpieQuotaCardView: View {
         VStack(spacing: 7) {
             ForEach(pools) { pool in
                 let lowest = pool.meters.map(\.remainingFraction).min() ?? 1
-                let dotColor = MagpieQuotaStyle.color(forRemainingFraction: lowest)
+                let isDepleted = lowest <= 0.05
+                let dotColor: Color = isDepleted ? .teal : MagpieQuotaStyle.color(forRemainingFraction: lowest)
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
@@ -371,14 +402,14 @@ struct MagpieQuotaCardView: View {
                         Text(pool.poolName)
                             .font(.caption.weight(.semibold))
                         Spacer(minLength: 4)
-                        if lowest <= 0.05, let reset = pool.meters.first(where: { $0.remainingFraction <= 0.05 }).flatMap({ MagpieFormat.compactReset($0.resetsAt) }) {
-                            Text("\(reset)重置")
-                                .font(.caption2)
-                                .foregroundStyle(.red.opacity(0.9))
+                        if isDepleted, let resetDate = pool.meters.first(where: { $0.remainingFraction <= 0.05 })?.resetPace()?.resetDate {
+                            Text("\(MagpieFormat.exactResetClock(resetDate)) 满血")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.teal)
                         }
                     }
 
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
                         ForEach(pool.meters) { meter in
                             compactMeterTile(meter)
                         }
@@ -425,22 +456,45 @@ struct MagpieQuotaCardView: View {
         let remFrac = meter.remainingFraction
         let pct = Int((meter.effectiveRemainingPct ?? (remFrac * 100)).rounded())
         let color = MagpieQuotaStyle.color(forRemainingFraction: remFrac)
+        let pace = meter.resetPace()
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(meter.shortLabel)
-                    .font(.caption2)
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                Text(pct <= 0 ? "已耗尽" : "余 \(pct)%")
+                Text(pct <= 0 ? "已清完" : "余 \(pct)%")
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(color)
+                    .foregroundStyle(pct <= 0 ? Color.teal : color)
                     .lineLimit(1)
             }
-            MagpieRemainingBar(remainingFraction: remFrac, height: 5)
-            if let reset = MagpieFormat.compactReset(meter.resetsAt) {
-                Text(reset)
+            MagpieRemainingBar(
+                remainingFraction: remFrac,
+                timeRemainingFraction: pace?.timeRemainingFraction,
+                height: 5
+            )
+            if let pace {
+                HStack(spacing: 4) {
+                    Text(MagpieFormat.countdown(pace.secondsRemaining))
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(pace.urgency == .sprint ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                    Text("· \(MagpieFormat.exactResetClock(pace.resetDate))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                if pct > 5 {
+                    Text(pace.burnHint)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(pace.urgency == .sprint ? Color.orange : (pace.urgency == .useFirst ? Color.indigo : Color.secondary))
+                        .lineLimit(1)
+                }
+            } else if meter.notReadSince != nil {
+                Text("重置后未消耗")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -456,6 +510,7 @@ struct MagpieQuotaCardView: View {
         let remFrac = primary.remainingFraction
         let pct = Int((primary.effectiveRemainingPct ?? (remFrac * 100)).rounded())
         let color = MagpieQuotaStyle.color(forRemainingFraction: remFrac)
+        let pace = primary.resetPace()
 
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 5) {
@@ -470,17 +525,39 @@ struct MagpieQuotaCardView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text(pct <= 0 ? "已耗尽" : "余 \(pct)%")
+                    Text(pct <= 0 ? "已清完" : "余 \(pct)%")
                         .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(color)
+                        .foregroundStyle(pct <= 0 ? Color.teal : color)
                 }
 
-                MagpieRemainingBar(remainingFraction: remFrac, height: 6)
+                MagpieRemainingBar(
+                    remainingFraction: remFrac,
+                    timeRemainingFraction: pace?.timeRemainingFraction,
+                    height: 6
+                )
 
-                if let reset = MagpieFormat.compactReset(primary.resetsAt) {
-                    Text("\(reset)重置")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                if let pace {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("\(MagpieFormat.exactResetClock(pace.resetDate)) 重置 · 剩 \(MagpieFormat.countdown(pace.secondsRemaining))")
+                                .font(.caption2.monospacedDigit())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .foregroundStyle(pace.urgency == .sprint ? Color.orange : Color.secondary)
+
+                        Spacer(minLength: 4)
+
+                        if pct > 5 {
+                            Text(pace.burnHint)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(pace.urgency == .sprint ? Color.orange : accent)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
                 }
             }
 
@@ -491,6 +568,7 @@ struct MagpieQuotaCardView: View {
                         let subRem = sub.remainingFraction
                         let subPct = Int((sub.effectiveRemainingPct ?? (subRem * 100)).rounded())
                         let subColor = MagpieQuotaStyle.color(forRemainingFraction: subRem)
+                        let subPace = sub.resetPace()
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 4) {
                                 Text(sub.shortLabel)
@@ -502,7 +580,11 @@ struct MagpieQuotaCardView: View {
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(subColor)
                             }
-                            MagpieRemainingBar(remainingFraction: subRem, height: 4)
+                            MagpieRemainingBar(
+                                remainingFraction: subRem,
+                                timeRemainingFraction: subPace?.timeRemainingFraction,
+                                height: 4
+                            )
                             if let creditSummary = MagpieFormat.remainingCredits(sub) {
                                 Text(creditSummary)
                                     .font(.caption2.monospacedDigit())
@@ -523,9 +605,9 @@ struct MagpieQuotaCardView: View {
 
     @ViewBuilder
     private func flatBody(primary: [MagpieQuotaWindow], extra: [MagpieQuotaWindow]) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(primary) { win in
-                flatWindowRow(win, barHeight: 5)
+                flatWindowRow(win, barHeight: 6, showPaceDetails: true)
             }
             if !extra.isEmpty {
                 Button {
@@ -546,36 +628,206 @@ struct MagpieQuotaCardView: View {
 
                 if showModelDetails {
                     ForEach(extra) { win in
-                        flatWindowRow(win, barHeight: 4)
+                        flatWindowRow(win, barHeight: 4, showPaceDetails: false)
                     }
                 }
             }
         }
     }
 
-    private func flatWindowRow(_ win: MagpieQuotaWindow, barHeight: CGFloat) -> some View {
+    private func flatWindowRow(_ win: MagpieQuotaWindow, barHeight: CGFloat, showPaceDetails: Bool = false) -> some View {
         let remFrac = win.remainingFraction
         let pct = Int((win.effectiveRemainingPct ?? (remFrac * 100)).rounded())
         let color = MagpieQuotaStyle.color(forRemainingFraction: remFrac)
+        let pace = win.resetPace()
 
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(win.shortLabel)
-                    .font(.caption)
+                    .font(.caption.weight(showPaceDetails ? .semibold : .regular))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                if showPaceDetails, let pace, pace.urgency == .sprint || pace.urgency == .useFirst {
+                    let st = MagpieQuotaStyle.urgencyStyle(pace.urgency, accent: accent)
+                    HStack(spacing: 2.5) {
+                        Image(systemName: st.icon)
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(pace.urgency.badgeText)
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(st.tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(st.tint.opacity(0.12), in: Capsule())
+                }
                 Spacer(minLength: 4)
-                Text(pct <= 0 ? "已耗尽" : "余 \(pct)%")
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(color)
-                if let reset = MagpieFormat.compactReset(win.resetsAt) {
+                Text(pct <= 0 ? "已清完" : "余 \(pct)%")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(pct <= 0 ? Color.teal : color)
+                if !showPaceDetails, let reset = MagpieFormat.compactReset(win.resetsAt) {
                     Text("· \(reset)")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }
-            MagpieRemainingBar(remainingFraction: remFrac, height: barHeight)
+            MagpieRemainingBar(
+                remainingFraction: remFrac,
+                timeRemainingFraction: showPaceDetails ? pace?.timeRemainingFraction : nil,
+                height: barHeight
+            )
+            if showPaceDetails, let pace {
+                HStack(spacing: 6) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(
+                            pct <= 5
+                                ? "\(MagpieFormat.exactResetClock(pace.resetDate)) 满血 · 剩 \(MagpieFormat.countdown(pace.secondsRemaining))"
+                                : "\(MagpieFormat.exactResetClock(pace.resetDate)) 重置 · 剩 \(MagpieFormat.countdown(pace.secondsRemaining))"
+                        )
+                        .font(.caption2.monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(pct <= 5 ? Color.teal : (pace.urgency == .sprint ? Color.orange : Color.secondary))
+
+                    Spacer(minLength: 4)
+
+                    if pct > 5 {
+                        Text(pace.burnHint)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(pace.urgency == .sprint ? Color.orange : (pace.urgency == .useFirst ? Color.indigo : Color.secondary))
+                            .fixedSize()
+                    }
+                }
+            } else if showPaceDetails, win.notReadSince != nil {
+                Text("上次重置后尚未消耗")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
+    }
+}
+
+// MARK: - Reset Burn-Down Sprint Row (Prioritized Use-Before-Reset Queue)
+
+struct MagpieResetSprintRow: View {
+    let item: MagpieResetQueueItem
+    let rank: Int
+    let isReminderScheduled: Bool
+    let accent: Color
+    let onToggleReminder: () -> Void
+
+    var body: some View {
+        let urg = MagpieQuotaStyle.urgencyStyle(item.pace.urgency, accent: accent)
+        let remColor = MagpieQuotaStyle.color(forRemainingFraction: item.remainingFraction)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 9) {
+                MagpieBrandBadge(
+                    provider: item.provider,
+                    name: item.entryName,
+                    boxSize: 28,
+                    iconSize: 18
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(item.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.86)
+                        Text(item.windowLabel)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.11), in: Capsule())
+                            .fixedSize()
+                    }
+
+                    HStack(spacing: 4) {
+                        Text("\(MagpieFormat.exactResetClock(item.pace.resetDate)) 重置")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(item.pace.urgency == .sprint ? Color.orange : Color.secondary)
+                        Text("· 剩 \(MagpieFormat.countdown(item.pace.secondsRemaining))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                }
+
+                Spacer(minLength: 4)
+
+                Text("余 \(item.remainingPct)%")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(remColor)
+                    .fixedSize()
+
+                Button {
+                    Haptics.selection()
+                    onToggleReminder()
+                } label: {
+                    Image(systemName: isReminderScheduled ? "bell.badge.fill" : "bell")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(isReminderScheduled ? Color.orange : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            (isReminderScheduled ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.10)),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isReminderScheduled ? "取消重置前提醒" : "设置重置前提醒")
+            }
+
+            MagpieRemainingBar(
+                remainingFraction: item.remainingFraction,
+                timeRemainingFraction: item.pace.timeRemainingFraction,
+                height: 6
+            )
+
+            HStack(spacing: 6) {
+                HStack(spacing: 3) {
+                    Image(systemName: urg.icon)
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text(item.pace.urgency.badgeText)
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(urg.tint)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(urg.tint.opacity(0.12), in: Capsule())
+                .fixedSize()
+
+                if isReminderScheduled {
+                    Text("已设\(item.pace.reminderLeadLabel)提醒")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                } else if let surplus = item.pace.surplusPctPoints, surplus >= 8 {
+                    Text("比时间多剩 +\(surplus)%")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else if let surplus = item.pace.surplusPctPoints, surplus <= -12 {
+                    Text("已用快于进度 \(abs(surplus))%")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Text(item.pace.burnHint)
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(urg.tint)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .padding(.vertical, 3)
     }
 }
 
@@ -792,5 +1044,47 @@ enum MagpieFormat {
             return minutes > 0 ? "\(hours)时\(minutes)分后" : "\(hours)时后"
         }
         return "\(max(1, minutes))分后"
+    }
+
+    static func countdown(_ seconds: TimeInterval) -> String {
+        let delta = Int(seconds)
+        if delta <= 0 { return "即将" }
+        let hours = delta / 3600
+        let minutes = (delta % 3600) / 60
+        if hours >= 24 {
+            let days = hours / 24
+            let remHours = hours % 24
+            return remHours > 0 ? "\(days)天\(remHours)时" : "\(days)天"
+        }
+        if hours > 0 {
+            return minutes > 0 ? "\(hours)时\(minutes)分" : "\(hours)时"
+        }
+        return "\(max(1, minutes))分"
+    }
+
+    /// Human-friendly exact reset clock: `今天 22:59`, `明天 08:00`, `周日 05:58`, or `01/12 13:54`.
+    static func exactResetClock(_ date: Date, referenceDate: Date = Date(), calendar: Calendar = .current) -> String {
+        formatterLock.lock()
+        let hhmm = todayFormatter.string(from: date)
+        let mmdd = fullDateFormatter.string(from: date).replacingOccurrences(of: "-", with: "/")
+        formatterLock.unlock()
+
+        if calendar.isDate(date, inSameDayAs: referenceDate) {
+            return "今天 \(hhmm)"
+        }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: referenceDate),
+           calendar.isDate(date, inSameDayAs: tomorrow)
+        {
+            return "明天 \(hhmm)"
+        }
+        let deltaDays = date.timeIntervalSince(referenceDate) / 86400.0
+        if deltaDays > 0 && deltaDays <= 6.8 {
+            let weekday = calendar.component(.weekday, from: date)
+            let zhWeekdays = ["", "周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+            if weekday >= 1 && weekday < zhWeekdays.count {
+                return "\(zhWeekdays[weekday]) \(hhmm)"
+            }
+        }
+        return mmdd
     }
 }

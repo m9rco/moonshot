@@ -90,6 +90,12 @@ struct MoonshotShellView: View {
         alerts.openRadarRequested = false
       }
     }
+    .onChange(of: alerts.openMagpieRequested, initial: true) { _, requested in
+      if requested {
+        router.selectedTab = .magpie
+        alerts.openMagpieRequested = false
+      }
+    }
     .onChange(of: alerts.enabled) { _, _ in center.saveCheckpoint() }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
       profiles.importBootstrapIfPresent()

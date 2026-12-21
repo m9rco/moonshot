@@ -412,6 +412,30 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         }
     }
 
+    /// Earliest upcoming reset date among this entry's primary/pool meters that still have remaining quota.
+    func soonestActiveResetDate(referenceDate: Date = Date()) -> Date? {
+        let candidates: [MagpieQuotaWindow]
+        switch summaryLayout {
+        case let .pooled(pools):
+            candidates = pools.flatMap(\.meters)
+        case let .creditPool(primary, _):
+            candidates = [primary]
+        case let .flat(primary, _):
+            candidates = primary
+        }
+        return candidates
+            .compactMap { win -> Date? in
+                guard let pace = win.resetPace(referenceDate: referenceDate) else { return nil }
+                return pace.resetDate
+            }
+            .min()
+    }
+
+    /// Best (highest) burn urgency across this entry's active windows.
+    func topResetUrgency(referenceDate: Date = Date()) -> MagpieResetUrgency? {
+        MagpieResetQueueItem.buildQueue(from: [self], sort: .burnPriority, referenceDate: referenceDate).first?.pace.urgency
+    }
+
     /// Whether any pool or primary window on this card is exhausted (<= 5% remaining).
     var hasExhaustedWindow: Bool {
         switch summaryLayout {
@@ -512,6 +536,8 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
     let unit: String?
     let pool: String?
     let aside: Bool?
+    let notReadSince: String?
+    let runsOutAt: String?
 
     var id: String { "\(name)-\(resetsAt ?? "")-\(aside == true ? "a" : "m")" }
 
@@ -529,6 +555,95 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
 
     var remainingFraction: Double {
         min(max(1.0 - usedFraction, 0), 1)
+    }
+
+    /// Inferred rolling cycle length in seconds for pace & time-remaining marker calculations.
+    var inferredWindowSeconds: TimeInterval? {
+        let lower = shortLabel.lowercased()
+        if lower.contains("5 小时") || lower.contains("5h") || lower.contains("5 hour") { return 5 * 3600 }
+        if lower.contains("24 小时") || lower.contains("24h") || lower.contains("1 day") || lower.contains("daily") { return 24 * 3600 }
+        if lower.contains("7 天") || lower.contains("7d") || lower.contains("week") { return 7 * 86400 }
+        if lower.contains("30") || lower.contains("month") || lower.contains("积分") || lower.contains("credit") {
+            return 30 * 86400
+        }
+        return nil
+    }
+
+    /// Structured reset & burn-down pace calculation for upcoming windows.
+    func resetPace(referenceDate: Date = Date()) -> MagpieResetPace? {
+        guard let rawReset = resetsAt, !rawReset.isEmpty,
+              let resetDate = MagpieISOParser.parse(rawReset)
+        else { return nil }
+
+        let secondsLeft = resetDate.timeIntervalSince(referenceDate)
+        guard secondsLeft > 0 else { return nil }
+
+        let remPct = effectiveRemainingPct ?? (remainingFraction * 100.0)
+        let remFrac = min(max(remPct / 100.0, 0), 1)
+        let cycleSeconds = inferredWindowSeconds
+        let timeRemFrac: Double? = cycleSeconds.map { min(max(secondsLeft / $0, 0), 1) }
+        let surplus: Double? = timeRemFrac.map { remFrac - $0 }
+
+        let urgency: MagpieResetUrgency
+        if remPct <= 5.0 {
+            urgency = .depleted
+        } else {
+            let isShortWindow = (cycleSeconds ?? 7 * 86400) <= 24 * 3600
+            let nearReset = isShortWindow ? (secondsLeft <= 2.5 * 3600) : (secondsLeft <= 48 * 3600)
+            let highSurplus = (surplus ?? 0) >= 0.22
+            let moderateSurplus = (surplus ?? 0) >= 0.10
+            let tightPace = (surplus ?? 0) <= -0.15
+
+            if remPct >= 15.0 && (nearReset || highSurplus) {
+                urgency = .sprint
+            } else if remPct >= 20.0 && (moderateSurplus || secondsLeft <= 72 * 3600) {
+                urgency = .useFirst
+            } else if tightPace {
+                urgency = .tight
+            } else {
+                urgency = .steady
+            }
+        }
+
+        // Actionable burn target (per hour for <= 24h left, per day otherwise)
+        let burnHint: String
+        if remPct <= 5.0 {
+            burnHint = "已清完"
+        } else if let limit, limit > 0, let usedAmount = amount, (unit ?? "").lowercased().contains("credit") {
+            let remCredits = max(0, limit - usedAmount)
+            let daysLeft = max(1.0, secondsLeft / 86400.0)
+            let perDay = remCredits / daysLeft
+            if perDay >= 1000 {
+                burnHint = String(format: "日均可用 %.1fK 积分", perDay / 1000.0)
+            } else {
+                burnHint = "日均可用 \(Int(perDay.rounded())) 积分"
+            }
+        } else if secondsLeft <= 18 * 3600 {
+            let hoursLeft = max(0.5, secondsLeft / 3600.0)
+            let perHour = min(100, Int((remPct / hoursLeft).rounded()))
+            burnHint = "时均可用 \(max(1, perHour))%"
+        } else {
+            let daysLeft = max(1.0, secondsLeft / 86400.0)
+            let perDay = min(100, Int((remPct / daysLeft).rounded()))
+            burnHint = "日均可用 \(max(1, perDay))%"
+        }
+
+        // Higher score = higher priority to burn right now before it expires
+        let effectiveDays = max(0.15, secondsLeft / 86400.0)
+        let dailyBurnNeed = remPct / effectiveDays
+        let urgencyBonus: Double = urgency == .sprint ? 25.0 : (urgency == .useFirst ? 8.0 : 0.0)
+        let priorityScore = remPct <= 5.0 ? -1.0 : (dailyBurnNeed + urgencyBonus)
+
+        return MagpieResetPace(
+            resetDate: resetDate,
+            secondsRemaining: secondsLeft,
+            remainingPct: remPct,
+            timeRemainingFraction: timeRemFrac,
+            surplusFraction: surplus,
+            urgency: urgency,
+            burnHint: burnHint,
+            priorityScore: priorityScore
+        )
     }
 
     /// Clean label with redundant pool prefix removed and standard time/credit labels localized.
@@ -561,7 +676,7 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, used, remaining, resetsAt, limit, amount, display, unit, pool, aside
+        case name, used, remaining, resetsAt, limit, amount, display, unit, pool, aside, notReadSince, runsOutAt
     }
 
     init(
@@ -574,7 +689,9 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
         display: String? = nil,
         unit: String? = nil,
         pool: String? = nil,
-        aside: Bool? = nil
+        aside: Bool? = nil,
+        notReadSince: String? = nil,
+        runsOutAt: String? = nil
     ) {
         self.name = name
         self.used = used
@@ -586,6 +703,195 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
         self.unit = unit
         self.pool = pool
         self.aside = aside
+        self.notReadSince = notReadSince
+        self.runsOutAt = runsOutAt
+    }
+}
+
+// MARK: - Reset Burn-Down & Pace Models
+
+enum MagpieISOParser {
+    private static let lock = NSLock()
+    private static let withFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let plain = ISO8601DateFormatter()
+
+    static func parse(_ iso: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let d = withFraction.date(from: iso) { return d }
+        return plain.date(from: iso)
+    }
+}
+
+enum MagpieResetUrgency: String, Equatable {
+    case sprint
+    case useFirst
+    case steady
+    case tight
+    case depleted
+
+    var badgeText: String {
+        switch self {
+        case .sprint: return "优先清仓"
+        case .useFirst: return "富余可冲"
+        case .steady: return "节奏均衡"
+        case .tight: return "消耗偏快"
+        case .depleted: return "已清完"
+        }
+    }
+}
+
+struct MagpieResetPace: Equatable {
+    let resetDate: Date
+    let secondsRemaining: TimeInterval
+    let remainingPct: Double
+    let timeRemainingFraction: Double?
+    let surplusFraction: Double?
+    let urgency: MagpieResetUrgency
+    let burnHint: String
+    let priorityScore: Double
+
+    /// Positive percentage points of surplus quota relative to remaining time in the cycle.
+    var surplusPctPoints: Int? {
+        surplusFraction.map { Int(($0 * 100.0).rounded()) }
+    }
+
+    /// Recommended notification lead time before reset (12h for multi-day cycles, 1h for short cycles).
+    var reminderLeadSeconds: TimeInterval {
+        if secondsRemaining > 24 * 3600 {
+            return 12 * 3600
+        }
+        if secondsRemaining > 2 * 3600 {
+            return 3600
+        }
+        return max(60, min(900, secondsRemaining * 0.25))
+    }
+
+    var reminderLeadLabel: String {
+        let mins = Int((reminderLeadSeconds / 60.0).rounded())
+        if mins >= 60 {
+            return "重置前 \(mins / 60) 小时"
+        }
+        return "重置前 \(max(1, mins)) 分钟"
+    }
+}
+
+enum MagpieResetQueueSort: String, CaseIterable, Identifiable {
+    case burnPriority = "优先清仓"
+    case soonestReset = "最早重置"
+
+    var id: String { rawValue }
+}
+
+struct MagpieResetQueueItem: Identifiable, Equatable {
+    let id: String
+    let provider: String
+    let serviceName: String
+    let planBadge: String?
+    let poolName: String?
+    let windowLabel: String
+    let remainingFraction: Double
+    let remainingPct: Int
+    let pace: MagpieResetPace
+    let entryName: String
+
+    var displayTitle: String {
+        let compactService = serviceName.lowercased() == "antigravity" ? "AGY" : serviceName
+        var head = compactService
+        if let planBadge, !planBadge.isEmpty,
+           !compactService.lowercased().contains(planBadge.lowercased())
+        {
+            let prettyPlan = planBadge.count <= 4
+                ? planBadge.prefix(1).uppercased() + planBadge.dropFirst().lowercased()
+                : planBadge
+            head = "\(compactService) \(prettyPlan)"
+        }
+        if let poolName, !poolName.isEmpty {
+            return "\(head) · \(poolName)"
+        }
+        return head
+    }
+
+    var notificationIdentifier: String {
+        let safe = id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }.joined()
+        return "magpie.reset.\(safe.prefix(80))"
+    }
+
+    static func buildQueue(
+        from entries: [MagpieQuotaEntry],
+        sort: MagpieResetQueueSort = .burnPriority,
+        referenceDate: Date = Date()
+    ) -> [MagpieResetQueueItem] {
+        var items: [MagpieResetQueueItem] = []
+        var seen: Set<String> = []
+
+        for entry in entries where entry.hasLiveQuota {
+            switch entry.summaryLayout {
+            case let .pooled(pools):
+                for pool in pools {
+                    for meter in pool.meters {
+                        appendIfEligible(entry: entry, poolName: pool.poolName, window: meter, referenceDate: referenceDate, seen: &seen, out: &items)
+                    }
+                }
+            case let .creditPool(primary, _):
+                appendIfEligible(entry: entry, poolName: nil, window: primary, referenceDate: referenceDate, seen: &seen, out: &items)
+            case let .flat(primary, _):
+                for win in primary {
+                    appendIfEligible(entry: entry, poolName: nil, window: win, referenceDate: referenceDate, seen: &seen, out: &items)
+                }
+            }
+        }
+
+        switch sort {
+        case .burnPriority:
+            items.sort { lhs, rhs in
+                if abs(lhs.pace.priorityScore - rhs.pace.priorityScore) > 0.25 {
+                    return lhs.pace.priorityScore > rhs.pace.priorityScore
+                }
+                return lhs.pace.resetDate < rhs.pace.resetDate
+            }
+        case .soonestReset:
+            items.sort { lhs, rhs in
+                if lhs.pace.resetDate != rhs.pace.resetDate {
+                    return lhs.pace.resetDate < rhs.pace.resetDate
+                }
+                return lhs.remainingPct > rhs.remainingPct
+            }
+        }
+        return items
+    }
+
+    private static func appendIfEligible(
+        entry: MagpieQuotaEntry,
+        poolName: String?,
+        window: MagpieQuotaWindow,
+        referenceDate: Date,
+        seen: inout Set<String>,
+        out: inout [MagpieResetQueueItem]
+    ) {
+        guard let pace = window.resetPace(referenceDate: referenceDate) else { return }
+        let remPct = Int(pace.remainingPct.rounded())
+        guard remPct > 5 else { return }
+        let uid = "\(entry.id)|\(poolName ?? "")|\(window.shortLabel)|\(window.resetsAt ?? "")"
+        guard seen.insert(uid).inserted else { return }
+        out.append(
+            MagpieResetQueueItem(
+                id: uid,
+                provider: entry.provider,
+                serviceName: entry.serviceDisplayName,
+                planBadge: entry.shortPlanBadge,
+                poolName: poolName,
+                windowLabel: window.shortLabel,
+                remainingFraction: window.remainingFraction,
+                remainingPct: remPct,
+                pace: pace,
+                entryName: entry.name
+            )
+        )
     }
 }
 

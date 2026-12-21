@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 @testable import Moonshot
 
@@ -293,5 +294,78 @@ final class MagpieTests: XCTestCase {
         snap.plugins = resp.plugins
         XCTAssertEqual(snap.actionableUnsignedPlugins.map(\.id), ["other-plugin"])
         XCTAssertEqual(snap.optionalSiblingPlugins.map(\.id), ["workbuddy-ai"])
+    }
+
+    func testResetPaceAndBurnPriorityQueueRankAndFormatAccurately() throws {
+        let now = try XCTUnwrap(MagpieISOParser.parse("2026-12-22T01:00:00+08:00"))
+
+        // 5h window with 60% remaining and 2h left -> top sprint urgency
+        let shortEntry = MagpieQuotaEntry(
+            provider: "sg/codex",
+            name: "ChatGPT · SG Magpie",
+            kind: "subscription",
+            user: "user@example.com",
+            plan: "pro",
+            from: "SG Magpie",
+            windows: [
+                MagpieQuotaWindow(name: "5 hours", used: 40, remaining: 60, resetsAt: "2026-12-22T03:00:00+08:00"),
+                MagpieQuotaWindow(name: "7 days", used: 57, remaining: 43, resetsAt: "2026-12-27T06:00:00+08:00"),
+            ]
+        )
+
+        // 7d pool with 87% remaining and 5d left (+15% surplus) vs depleted 0% pool (excluded from burn queue)
+        let agyEntry = MagpieQuotaEntry(
+            provider: "sg/agy-tui",
+            name: "Antigravity (agy TUI) · SG Magpie",
+            kind: "subscription",
+            user: "user@example.com",
+            plan: "Google AI Ultra",
+            from: "SG Magpie",
+            windows: [
+                MagpieQuotaWindow(name: "Gemini · 7 days", used: 13, remaining: 87, resetsAt: "2026-12-27T01:00:00+08:00", pool: "Gemini", aside: true),
+                MagpieQuotaWindow(name: "Claude & GPT · 7 days", used: 100, remaining: 0, resetsAt: "2026-12-23T01:00:00+08:00", pool: "Claude & GPT", aside: true),
+            ]
+        )
+
+        // 30d WorkBuddy credit pool with 76% remaining and 21d left
+        let wbEntry = MagpieQuotaEntry(
+            provider: "workbuddy",
+            name: "WorkBuddy",
+            kind: "subscription",
+            user: "Demo",
+            plan: "Pro",
+            windows: [
+                MagpieQuotaWindow(name: "Total credits", used: 24, remaining: 76, resetsAt: "2027-01-12T01:00:00+08:00", limit: 65700, amount: 15800, unit: "credits", aside: false),
+                MagpieQuotaWindow(name: "Credits", used: 3, remaining: 97, resetsAt: "2027-01-12T01:00:00+08:00", limit: 20000, amount: 500, unit: "credits", aside: true),
+            ]
+        )
+
+        let byBurn = MagpieResetQueueItem.buildQueue(from: [wbEntry, agyEntry, shortEntry], sort: .burnPriority, referenceDate: now)
+        // 4 eligible items (depleted 0% Claude & GPT pool is excluded)
+        XCTAssertEqual(byBurn.count, 4)
+        XCTAssertEqual(byBurn[0].windowLabel, "5 小时")
+        XCTAssertEqual(byBurn[0].pace.urgency, .sprint)
+        XCTAssertTrue(byBurn[0].pace.burnHint.contains("时均可用"))
+        // AGY Gemini 87% / 5d (17.4%/d) ranks ahead of ChatGPT 43% / 5.2d (8.3%/d) and WorkBuddy 76% / 21d
+        XCTAssertEqual(byBurn[1].poolName, "Gemini")
+        XCTAssertEqual(byBurn[2].windowLabel, "7 天")
+        XCTAssertEqual(byBurn[3].serviceName, "WorkBuddy")
+        XCTAssertTrue(byBurn[3].pace.burnHint.contains("积分"))
+
+        let bySoonest = MagpieResetQueueItem.buildQueue(from: [wbEntry, agyEntry, shortEntry], sort: .soonestReset, referenceDate: now)
+        XCTAssertEqual(bySoonest[0].windowLabel, "5 小时")
+        XCTAssertEqual(bySoonest[1].poolName, "Gemini")
+        XCTAssertEqual(bySoonest[2].windowLabel, "7 天")
+        XCTAssertEqual(bySoonest[3].serviceName, "WorkBuddy")
+
+        XCTAssertEqual(MagpieFormat.countdown(5 * 86400 + 5 * 3600), "5天5时")
+        XCTAssertEqual(MagpieFormat.countdown(2 * 3600 + 15 * 60), "2时15分")
+
+        // Verify TaskAlerts routes reset reminder notifications straight to Magpie
+        let alerts = TaskAlerts(defaults: UserDefaults(suiteName: "magpie.reset.test.\(UUID().uuidString)")!)
+        XCTAssertFalse(alerts.openMagpieRequested)
+        alerts.receive(category: MagpieStore.resetNotificationCategory, action: UNNotificationDefaultActionIdentifier)
+        XCTAssertTrue(alerts.openMagpieRequested)
+        XCTAssertEqual(alerts.presentation(for: MagpieStore.resetNotificationCategory), [.banner, .list, .sound])
     }
 }

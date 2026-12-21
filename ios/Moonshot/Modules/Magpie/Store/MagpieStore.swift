@@ -1,8 +1,11 @@
 import Foundation
 import SwiftUI
+import UserNotifications
 
 @MainActor
 final class MagpieStore: ObservableObject {
+    static let resetNotificationCategory = "moonshot.magpie.reset"
+
     private let profilesKey = "moonshot.magpie.profiles.v1"
     private let activeIDKey = "moonshot.magpie.activeProfileID.v1"
 
@@ -26,6 +29,7 @@ final class MagpieStore: ObservableObject {
 
     @Published var newlyCreatedKeySecret: (name: String, secret: String)?
     @Published var activeSignIn: MagpieSignInSession?
+    @Published var scheduledReminderIDs: Set<String> = []
 
     private let client = MagpieClient()
 
@@ -49,23 +53,26 @@ final class MagpieStore: ObservableObject {
     }
 
     var workbenchQuotaChips: [WorkbenchQuotaChip] {
-        snapshot.quotas.filter(\.hasLiveQuota).prefix(4).compactMap { entry in
-            guard let pct = entry.workbenchHeadlinePct else { return nil }
-            let brand = MagpieQuotaStyle.agentBrand(for: entry)
-            let base: String
-            if brand == .antigravity {
-                base = "AGY \(entry.shortPlanBadge ?? "")".trimmingCharacters(in: .whitespaces)
-            } else {
-                base = entry.serviceDisplayName
+        Array(
+            snapshot.quotas.filter(\.hasLiveQuota).compactMap { entry -> WorkbenchQuotaChip? in
+                guard let pct = entry.workbenchHeadlinePct else { return nil }
+                let brand = MagpieQuotaStyle.agentBrand(for: entry)
+                let base: String
+                if brand == .antigravity {
+                    base = "AGY \(entry.shortPlanBadge ?? "")".trimmingCharacters(in: .whitespaces)
+                } else {
+                    base = entry.serviceDisplayName
+                }
+                return WorkbenchQuotaChip(
+                    id: entry.id,
+                    label: base,
+                    percent: pct,
+                    hasWarning: entry.hasExhaustedWindow,
+                    brand: brand
+                )
             }
-            return WorkbenchQuotaChip(
-                id: entry.id,
-                label: base,
-                percent: pct,
-                hasWarning: entry.hasExhaustedWindow,
-                brand: brand
-            )
-        }
+            .prefix(4)
+        )
     }
 
     var workbenchSummary: String {
@@ -265,6 +272,7 @@ final class MagpieStore: ObservableObject {
                 profiles[idx].lastConnectedAt = Date()
                 persistProfiles()
             }
+            await syncScheduledResetReminders()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -493,5 +501,59 @@ final class MagpieStore: ObservableObject {
         }
         try? await client.cancelSignIn(profile: profile, apiKey: key, sessionID: current.id)
         activeSignIn = nil
+    }
+
+    // MARK: - Reset-Before-Expiry Local Reminders
+
+    func syncScheduledResetReminders() async {
+        let requests = await UNUserNotificationCenter.current().pendingNotificationRequests()
+        let ids = requests
+            .filter { $0.content.categoryIdentifier == Self.resetNotificationCategory }
+            .map(\.identifier)
+        scheduledReminderIDs = Set(ids)
+    }
+
+    func toggleResetReminder(for item: MagpieResetQueueItem) async {
+        let center = UNUserNotificationCenter.current()
+        let notifID = item.notificationIdentifier
+
+        if scheduledReminderIDs.contains(notifID) {
+            center.removePendingNotificationRequests(withIdentifiers: [notifID])
+            scheduledReminderIDs.remove(notifID)
+            actionNotice = "已取消 \(item.displayTitle) 的重置前提醒。"
+            Haptics.selection()
+            return
+        }
+
+        do {
+            let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            guard granted else {
+                errorMessage = "系统未开启 Moonshot 通知权限，请在系统设置中允许通知。"
+                Haptics.notify(.warning)
+                return
+            }
+
+            let fireDate = max(
+                Date().addingTimeInterval(60),
+                item.pace.resetDate.addingTimeInterval(-item.pace.reminderLeadSeconds)
+            )
+            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+
+            let content = UNMutableNotificationContent()
+            content.title = "⏰ 额度即将重置 · \(item.displayTitle)"
+            content.body = "\(item.windowLabel) 将于 \(MagpieFormat.exactResetClock(item.pace.resetDate)) 重置，当前还剩 \(item.remainingPct)%（\(item.pace.burnHint)），趁早用完别浪费！"
+            content.sound = .default
+            content.categoryIdentifier = Self.resetNotificationCategory
+
+            let req = UNNotificationRequest(identifier: notifID, content: content, trigger: trigger)
+            try await center.add(req)
+            scheduledReminderIDs.insert(notifID)
+            actionNotice = "已设置提醒：\(MagpieFormat.exactResetClock(fireDate)) 提醒你清仓 \(item.displayTitle)。"
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = "设置提醒失败：\(error.localizedDescription)"
+            Haptics.notify(.error)
+        }
     }
 }
