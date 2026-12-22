@@ -311,9 +311,13 @@ impl Output {
 
 async fn heartbeat(
     session: &client::Handle<PinnedHost>,
-    samples: tokio::sync::mpsc::Sender<u32>,
+    samples: tokio::sync::watch::Sender<Option<u32>>,
     mut probe_rx: tokio::sync::mpsc::Receiver<()>,
+    ready_notify: Arc<tokio::sync::Notify>,
 ) -> Result<()> {
+    // Wait until the PTY is attached and stage("ready") has been emitted so the
+    // first RTT sample lands right after ready instead of racing a 5s sleep.
+    ready_notify.notified().await;
     loop {
         let start = tokio::time::Instant::now();
         let ping = session.send_ping();
@@ -321,17 +325,17 @@ async fn heartbeat(
         match timeout(Duration::from_secs(6), &mut ping).await {
             Ok(result) => result?,
             Err(_) => {
-                samples.send(u32::MAX).await?;
-                // Bound total wait so a silently half-open socket after a Wi-Fi/5G
-                // switch or iOS sleep disconnects promptly instead of hanging forever.
-                timeout(Duration::from_secs(6), ping)
+                let _ = samples.send(Some(u32::MAX));
+                // Survive brief cellular / office Wi-Fi stalls (up to 24s total)
+                // while still detecting genuinely half-open sockets promptly.
+                timeout(Duration::from_secs(18), ping)
                     .await
                     .context("SSH heartbeat timed out")??;
             }
         }
         ensure!(!session.is_closed(), "SSH connection closed");
         let ms = start.elapsed().as_millis().min((u32::MAX - 1) as u128) as u32;
-        samples.send(ms).await?;
+        let _ = samples.send(Some(ms));
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
             Some(()) = probe_rx.recv() => {}
@@ -596,9 +600,12 @@ async fn run(
         Ok::<(), anyhow::Error>(())
     };
     let framed = output.framed;
-    let (samples, mut sample_rx) = tokio::sync::mpsc::channel::<u32>(1);
+    let (samples, mut sample_rx) = tokio::sync::watch::channel::<Option<u32>>(None);
+    let ready_notify = Arc::new(tokio::sync::Notify::new());
+    let ready_for_download = Arc::clone(&ready_notify);
     let download = async {
         let mut startup = AttachStartup::new(tracked);
+        let mut notified_ready = false;
         let deadline = tokio::time::sleep(Duration::from_secs(20));
         tokio::pin!(deadline);
         loop {
@@ -611,8 +618,10 @@ async fn run(
                     output.frame(3, &[]).await?;
                     continue;
                 }
-                Some(ms) = sample_rx.recv(), if framed && startup.ready() => {
-                    output.frame(2, &ms.to_be_bytes()).await?;
+                Ok(()) = sample_rx.changed(), if framed && startup.ready() => {
+                    if let Some(ms) = *sample_rx.borrow_and_update() {
+                        output.frame(2, &ms.to_be_bytes()).await?;
+                    }
                     continue;
                 }
                 _ = &mut deadline, if framed && !startup.ready() => {
@@ -625,13 +634,17 @@ async fn run(
             if !startup.forward(&mut output, message).await? {
                 break;
             }
+            if !notified_ready && startup.ready() {
+                notified_ready = true;
+                ready_for_download.notify_one();
+            }
         }
         Ok::<(), anyhow::Error>(())
     };
     let result = tokio::select! {
         result = upload => result,
         result = download => result,
-        result = heartbeat(&session, samples, probe_rx), if framed => result,
+        result = heartbeat(&session, samples, probe_rx, ready_notify), if framed => result,
     };
     // Close even when input validation failed, with a bounded shutdown wait.
     let disconnected = timeout(

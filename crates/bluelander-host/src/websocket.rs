@@ -39,35 +39,46 @@ where
         let _guard = guard;
         let (mut tx, mut rx) = socket.split();
         let (mut input, mut output) = tokio::io::split(pump);
+        let (pong_tx, mut pong_rx) = tokio::sync::mpsc::channel(4);
         let upload = async {
             let mut bytes = [0; 16384];
             let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
             heartbeat.tick().await;
             loop {
-                let count = tokio::select! {
-                    count = input.read(&mut bytes) => count?,
+                tokio::select! {
+                    biased;
+                    Some(pong) = pong_rx.recv() => {
+                        tx.send(pong).await?;
+                    }
+                    count = input.read(&mut bytes) => {
+                        let count = count?;
+                        if count == 0 {
+                            tx.send(Message::Close(None)).await?;
+                            break;
+                        }
+                        tx.send(Message::Binary(bytes[..count].to_vec().into()))
+                            .await?;
+                    }
                     _ = heartbeat.tick() => {
                         tx.send(Message::Ping(Vec::new().into())).await?;
-                        continue;
                     }
-                };
-                if count == 0 {
-                    tx.send(Message::Close(None)).await?;
-                    break;
                 }
-                tx.send(Message::Binary(bytes[..count].to_vec().into()))
-                    .await?;
             }
             Ok::<_, anyhow::Error>(())
         };
         let download = async {
             while let Some(message) =
-                tokio::time::timeout(std::time::Duration::from_secs(65), rx.next()).await?
+                tokio::time::timeout(std::time::Duration::from_secs(90), rx.next()).await?
             {
                 match message? {
                     Message::Binary(bytes) => output.write_all(&bytes).await?,
                     Message::Close(_) => break,
-                    Message::Ping(_) | Message::Pong(_) => {}
+                    Message::Ping(payload) => {
+                        // Flush Pong immediately on the split sink instead of leaving
+                        // tungstenite's auto-pong queued until the next 20s heartbeat tick.
+                        let _ = pong_tx.try_send(Message::Pong(payload));
+                    }
+                    Message::Pong(_) => {}
                     _ => bail!("only binary WebSocket messages are supported"),
                 }
             }
@@ -280,6 +291,35 @@ mod tests {
             "gateway did not request a compatible client certificate"
         );
         serving.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_websocket_replies_to_ping_immediately() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await?;
+            let ws = tokio_tungstenite::accept_async(tcp).await?;
+            let (_stream, alive) = byte_stream_monitored(ws);
+            let _ = done_rx.await;
+            assert!(alive.load(Ordering::Acquire));
+            Ok::<_, anyhow::Error>(())
+        });
+
+        let (mut client, _) =
+            tokio_tungstenite::connect_async(format!("ws://{addr}/tmux-link")).await?;
+        let payload = b"ping-now".to_vec();
+        client.send(Message::Ping(payload.clone().into())).await?;
+        let reply = tokio::time::timeout(std::time::Duration::from_millis(500), client.next())
+            .await
+            .expect("idle server must flush Pong immediately without waiting for 20s heartbeat")
+            .expect("expected Pong frame")?;
+        assert_eq!(reply, Message::Pong(payload.into()));
+        let _ = done_tx.send(());
+        server.await??;
+        let _ = client.close(None).await;
         Ok(())
     }
 }

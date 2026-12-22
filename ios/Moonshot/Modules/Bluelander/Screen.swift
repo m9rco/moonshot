@@ -385,10 +385,10 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
       recoveryEnabled = true
       scheduleRecovery()
     } else if ready && interfaceChanged {
-      // Active interface switched (e.g. Wi-Fi <-> 4G/5G): probe the live SSH
-      // channel right away with a short deadline so a blackholed socket reattaches
-      // within ~3.5s instead of waiting for the full heartbeat timeout.
-      checkResumedConnection(timeoutSeconds: 3.5)
+      // Primary transport switched (e.g. Wi-Fi <-> 4G/5G): probe the live SSH
+      // channel right away with an 8s deadline so a genuinely dead socket
+      // reattaches promptly without cutting off slow cellular handoffs.
+      checkResumedConnection(timeoutSeconds: 8.0)
       send(3, Data())
     }
   }
@@ -804,9 +804,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     startIslandIfAvailable()
   }
 
-  private func checkResumedConnection(timeoutSeconds: Double = 5.0) {
+  private func checkResumedConnection(timeoutSeconds: Double = 10.0) {
     // A suspended TCP connection may look writable until the next SSH ping.
-    // Once its last reading is stale, enable typing only after a new reading.
+    // Once its last reading is stale, enable typing only after fresh traffic or ping.
     resumedAt = Date()
     verifyingConnection = activityState.staleDate <= Date()
     setInputEnabled(!verifyingConnection)
@@ -817,6 +817,20 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
       do { try await Task.sleep(nanoseconds: waitNs) } catch { return }
       guard let self, isCurrent(attempt), !backgrounded, resumedAt != nil else { return }
       finish("原连接未响应")
+    }
+  }
+
+  private func confirmLiveTraffic(observedAt: Date) {
+    guard active, ready, !backgrounded, let resumedAt, observedAt >= resumedAt else { return }
+    if verifyingConnection {
+      verifyingConnection = false
+      setInputEnabled(true)
+    }
+    resumeCheck?.cancel()
+    resumeCheck = nil
+    if observedAt.timeIntervalSince(resumedAt) >= 12 {
+      self.resumedAt = nil
+      retryCount = 0
     }
   }
 
@@ -1015,10 +1029,18 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
               attachedClientPID = pid
             }
           } else if kind == 0 {
+            let observedAt = Date()
             if let batch = pump.enqueue(payload) {
               let encoded = batch.base64EncodedString()
               DispatchQueue.main.async { [weak self] in
-                self?.submitEncodedDisplay(encoded, rawBatch: batch, for: pump, attempt: attempt)
+                guard let self, self.isCurrent(attempt) else { return }
+                self.confirmLiveTraffic(observedAt: observedAt)
+                self.submitEncodedDisplay(encoded, rawBatch: batch, for: pump, attempt: attempt)
+              }
+            } else {
+              DispatchQueue.main.async { [weak self] in
+                guard let self, self.isCurrent(attempt) else { return }
+                self.confirmLiveTraffic(observedAt: observedAt)
               }
             }
           } else {
@@ -1132,9 +1154,14 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
       if !ready { connectedAt = Date() }
       ready = true
       previouslyConnected = true
-      if recoveryEnabled, !backgrounded { checkResumedConnection() }
+      // Freshly established SSH + tmux session is already proven live; never arm
+      // a post-sleep kill timer on a brand-new connection.
+      resumedAt = nil
+      verifyingConnection = false
+      resumeCheck?.cancel()
+      resumeCheck = nil
       statusBar.isHidden = navigationStatus != nil
-      setInputEnabled(!verifyingConnection)
+      setInputEnabled(true)
       if !web.typingKeyboard.isHidden {
         web.evaluateJavaScript("trackKeyboardCursor(true)", completionHandler: nil)
       }

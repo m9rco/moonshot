@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/m9rco/moonshot/actions/workflows/ci.yml"><img src="https://github.com/m9rco/moonshot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="docs/en/workbench.md"><img src="https://img.shields.io/badge/Docs-ZH%20%7C%20EN-0891b2" alt="Docs ZH / EN" /></a>
-  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.13%20%2827%29-e94b28" alt="App 0.2.13 (27)" /></a>
+  <a href="ios/project.yml"><img src="https://img.shields.io/badge/App-0.2.14%20%2828%29-e94b28" alt="App 0.2.14 (28)" /></a>
   <a href="ios/Moonshot"><img src="https://img.shields.io/badge/iOS-17%2B-24292f?logo=apple" alt="iOS 17+" /></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-24292f?logo=rust" alt="Rust edition 2024" /></a>
 </p>

@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Network
 import Security
+import UIKit
 
 extension Notification.Name {
   static let tmuxLinkNetworkPathChanged = Notification.Name("dev.tmuxlink.networkPathChanged")
@@ -336,7 +337,7 @@ private final class NetworkPathWatcher {
   private let queue = DispatchQueue(label: "dev.tmuxlink.network-path", qos: .utility)
   private var monitor: NWPathMonitor?
   private var lastSignature: String?
-  private var lastInterfaces: String?
+  private var lastPrimaryTransport: String?
   private let onChange: (Bool, Bool) -> Void
 
   init(onChange: @escaping (Bool, Bool) -> Void) {
@@ -360,34 +361,33 @@ private final class NetworkPathWatcher {
 
   private func handle(_ path: NWPath) {
     let satisfied = path.status == .satisfied
-    let activeInterfaces = path.availableInterfaces
-      .filter { path.usesInterfaceType($0.type) }
-      .map { "\($0.name):\(Self.typeLabel($0.type))" }
-      .sorted()
-      .joined(separator: ",")
-    let signature = "\(satisfied ? "up" : "down")|\(activeInterfaces)"
+    // Track primary transport class only (wifi vs cell vs eth) so background VPN/utun
+    // or secondary Wi-Fi Assist interface flaps never tear down live terminal sockets.
+    let primaryTransport: String
+    if !satisfied {
+      primaryTransport = "none"
+    } else if path.usesInterfaceType(.wiredEthernet) {
+      primaryTransport = "eth"
+    } else if path.usesInterfaceType(.wifi) {
+      primaryTransport = "wifi"
+    } else if path.usesInterfaceType(.cellular) {
+      primaryTransport = "cell"
+    } else {
+      primaryTransport = "other"
+    }
+    let signature = "\(satisfied ? "up" : "down")|\(primaryTransport)"
 
     lock.lock()
     let previousSignature = lastSignature
-    let previousInterfaces = lastInterfaces
+    let previousPrimary = lastPrimaryTransport
     lastSignature = signature
-    lastInterfaces = activeInterfaces
+    lastPrimaryTransport = primaryTransport
     lock.unlock()
 
     // Ignore the initial baseline path emission at launch.
     guard let previousSignature, previousSignature != signature else { return }
-    let interfaceChanged = satisfied && previousInterfaces != activeInterfaces
+    let interfaceChanged = satisfied && previousPrimary != nil && previousPrimary != "none" && previousPrimary != primaryTransport
     onChange(satisfied, interfaceChanged)
-  }
-
-  private static func typeLabel(_ type: NWInterface.InterfaceType) -> String {
-    switch type {
-    case .wifi: return "wifi"
-    case .cellular: return "cell"
-    case .wiredEthernet: return "eth"
-    case .loopback: return "lo"
-    default: return "other"
-    }
   }
 }
 
@@ -567,7 +567,11 @@ private final class NativeWebSocketPump {
 
   private let sendCondition = NSCondition()
   private var inFlightSends = 0
-  private static let maxInFlightSends = 4
+  private static let maxInFlightSends = 8
+  private var lastReceiveUptime: UInt64 = DispatchTime.now().uptimeNanoseconds
+  private var consecutivePingMisses = 0
+  private var isAppBackgrounded = false
+  private var lifecycleObservers: [NSObjectProtocol] = []
 
   private let openSemaphore = DispatchSemaphore(value: 0)
   private let rxQueue = DispatchQueue(label: "dev.tmuxlink.native-ws-rx", qos: .userInitiated)
@@ -707,11 +711,16 @@ private final class NativeWebSocketPump {
     closed = true
     let timer = pingTimer
     pingTimer = nil
+    let observers = lifecycleObservers
+    lifecycleObservers.removeAll()
     let fd = localFd
     let activeTask = task
     stateLock.unlock()
 
     timer?.cancel()
+    for obs in observers {
+      NotificationCenter.default.removeObserver(obs)
+    }
     if fd >= 0 {
       _ = Darwin.shutdown(fd, SHUT_RDWR)
     }
@@ -724,22 +733,95 @@ private final class NativeWebSocketPump {
     sendCondition.unlock()
   }
 
+  private func markActivity() {
+    stateLock.lock()
+    lastReceiveUptime = DispatchTime.now().uptimeNanoseconds
+    consecutivePingMisses = 0
+    stateLock.unlock()
+  }
+
   private func startKeepalive() {
     // End-to-end SSH pings run every 5s and the relay pings every 20s; keep a
-    // gentle client WS ping as a secondary dead-socket guard without racing
-    // brief cellular stalls.
+    // conservative client WS ping only as a dead-socket backstop when no inbound
+    // frames have arrived recently, paused while backgrounded, and requiring 2
+    // consecutive misses before tearing down so brief mobile stalls never drop.
+    let bgObs = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.stateLock.lock()
+      self.isAppBackgrounded = true
+      self.consecutivePingMisses = 0
+      self.stateLock.unlock()
+    }
+    let fgObs = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
+    ) { [weak self] _ in
+      guard let self else { return }
+      self.stateLock.lock()
+      self.isAppBackgrounded = false
+      self.lastReceiveUptime = DispatchTime.now().uptimeNanoseconds
+      self.consecutivePingMisses = 0
+      self.stateLock.unlock()
+    }
+
     let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-    timer.schedule(deadline: .now() + .seconds(35), repeating: .seconds(35))
+    timer.schedule(deadline: .now() + .seconds(30), repeating: .seconds(30))
     timer.setEventHandler { [weak self] in
-      guard let self, !self.isClosed() else { return }
+      guard let self else { return }
+      let nowNs = DispatchTime.now().uptimeNanoseconds
+      self.stateLock.lock()
+      let skip = self.closed || self.isAppBackgrounded || (nowNs >= self.lastReceiveUptime && (nowNs - self.lastReceiveUptime) < 20_000_000_000)
+      self.stateLock.unlock()
+      guard !skip else { return }
+
+      let pingStartWall = Date()
+      let pingLock = NSLock()
+      var pingCompleted = false
       let watchdog = DispatchWorkItem { [weak self] in
-        self?.tearDown()
+        guard let self else { return }
+        pingLock.lock()
+        let alreadyDone = pingCompleted
+        pingCompleted = true
+        pingLock.unlock()
+        guard !alreadyDone else { return }
+        // If iOS suspended the app mid-ping (wall clock jumped far past 20s) or
+        // the app is backgrounded, let Screen.resumeStatus() probe instead of killing.
+        let wallElapsed = Date().timeIntervalSince(pingStartWall)
+        self.stateLock.lock()
+        let bg = self.isAppBackgrounded || self.closed
+        if !bg && wallElapsed < 40 {
+          self.consecutivePingMisses += 1
+        } else {
+          self.consecutivePingMisses = 0
+        }
+        let shouldTearDown = !bg && self.consecutivePingMisses >= 2
+        self.stateLock.unlock()
+        if shouldTearDown {
+          self.tearDown()
+        }
       }
-      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(15), execute: watchdog)
+      DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(20), execute: watchdog)
       self.task.sendPing { [weak self] error in
         watchdog.cancel()
-        if error != nil {
-          self?.tearDown()
+        pingLock.lock()
+        let alreadyTimedOut = pingCompleted
+        pingCompleted = true
+        pingLock.unlock()
+        guard let self, !alreadyTimedOut else { return }
+        if error == nil {
+          self.markActivity()
+        } else {
+          self.stateLock.lock()
+          let bg = self.isAppBackgrounded || self.closed
+          if !bg {
+            self.consecutivePingMisses += 1
+          }
+          let shouldTearDown = !bg && self.consecutivePingMisses >= 2
+          self.stateLock.unlock()
+          if shouldTearDown {
+            self.tearDown()
+          }
         }
       }
     }
@@ -747,8 +829,11 @@ private final class NativeWebSocketPump {
     if closed {
       stateLock.unlock()
       timer.cancel()
+      NotificationCenter.default.removeObserver(bgObs)
+      NotificationCenter.default.removeObserver(fgObs)
       return
     }
+    lifecycleObservers = [bgObs, fgObs]
     pingTimer = timer
     stateLock.unlock()
     timer.resume()
@@ -771,8 +856,8 @@ private final class NativeWebSocketPump {
           }
         }
         if count <= 0 { break }
-        // Pipeline up to 4 outbound binary frames with NSCondition backpressure.
-        let deadline = Date().addingTimeInterval(20)
+        // Pipeline up to 8 outbound binary frames with NSCondition backpressure.
+        let deadline = Date().addingTimeInterval(30)
         sendCondition.lock()
         while !isClosed() && inFlightSends >= Self.maxInFlightSends {
           if !sendCondition.wait(until: deadline) { break }
@@ -816,6 +901,7 @@ private final class NativeWebSocketPump {
         }
         switch result {
         case .success(.data(let data)):
+          markActivity()
           if !writeAll(data) {
             tearDown()
             pumpGroup.leave()
