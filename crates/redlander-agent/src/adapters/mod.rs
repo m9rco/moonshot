@@ -2087,14 +2087,25 @@ fn is_blocked_secret_path(path: &std::path::Path) -> bool {
     }
     // `.env.local`, `.env.production`, ... but not shareable templates.
     if name.starts_with(".env.")
-        && !matches!(name.as_str(), ".env.example" | ".env.sample" | ".env.template")
+        && !matches!(
+            name.as_str(),
+            ".env.example" | ".env.sample" | ".env.template"
+        )
     {
         return true;
     }
-    if name.ends_with(".key") || name.ends_with(".p12") || name.ends_with(".pfx") || name.ends_with(".keychain-db") {
+    if name.ends_with(".key")
+        || name.ends_with(".p12")
+        || name.ends_with(".pfx")
+        || name.ends_with(".keychain-db")
+    {
         return true;
     }
-    if lower.contains("/.ssh/") && !name.ends_with(".pub") && name != "known_hosts" && name != "config" {
+    if lower.contains("/.ssh/")
+        && !name.ends_with(".pub")
+        && name != "known_hosts"
+        && name != "config"
+    {
         return true;
     }
     // Agent state: tunnel tokens, paired hosts, mTLS material, authorised
@@ -2128,7 +2139,12 @@ fn is_safe_repo_relative(rel: &str) -> bool {
     !rel.starts_with('-')
         && !p.is_absolute()
         && !rel.contains(':')
-        && p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
+        && p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
 }
 
 fn guess_mime_type(path: &std::path::Path) -> &'static str {
@@ -2671,7 +2687,10 @@ pub fn run_git_diff(params: GitDiffParams) -> Result<GitDiffResult> {
         && !rel_path.trim().is_empty()
     {
         let rel = rel_path.trim();
-        anyhow::ensure!(is_safe_repo_relative(rel), "path must stay inside the repository");
+        anyhow::ensure!(
+            is_safe_repo_relative(rel),
+            "path must stay inside the repository"
+        );
         let mut args = vec!["diff"];
         if params.staged {
             args.push("--cached");
@@ -2775,7 +2794,10 @@ mod tests {
             "/Users/marco/app/.env.production",
             "C:/Users/demo/.ssh/config_backup",
         ] {
-            assert!(is_blocked_secret_path(std::path::Path::new(secret)), "{secret}");
+            assert!(
+                is_blocked_secret_path(std::path::Path::new(secret)),
+                "{secret}"
+            );
         }
         for ok in [
             "/Users/marco/.config/redlander/uploads/photo.jpg",

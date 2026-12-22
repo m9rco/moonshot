@@ -718,7 +718,9 @@ mod session_id_tests {
     #[test]
     fn session_ids_reject_traversal_and_flags() {
         assert!(is_safe_session_id("019b3c2a-7d1e-7c21-9a7e-5c1b2d3e4f50"));
-        assert!(is_safe_session_id("agy-3f1c2d4e-0000-4000-8000-000000000000"));
+        assert!(is_safe_session_id(
+            "agy-3f1c2d4e-0000-4000-8000-000000000000"
+        ));
         assert!(is_safe_session_id("pending-1734850000000"));
         assert!(!is_safe_session_id("../../tmp/x"));
         assert!(!is_safe_session_id("a/b"));

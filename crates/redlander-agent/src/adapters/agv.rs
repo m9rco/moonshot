@@ -2638,6 +2638,16 @@ pub async fn send_message(
     Ok(())
 }
 
+/// A prompt that starts with `-` would be parsed as CLI flags; a leading space
+/// keeps it positional without changing its meaning for the model.
+fn cli_safe_positional(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.starts_with('-') {
+        std::borrow::Cow::Owned(format!(" {text}"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2756,15 +2766,5 @@ mod tests {
 
         let pure_search = vec![("search_web".to_owned(), json!({"query": "rust"}))];
         assert_eq!(agv_stall_threshold_ms(&pure_search), 25_000);
-    }
-}
-
-/// A prompt that starts with `-` would be parsed as CLI flags; a leading space
-/// keeps it positional without changing its meaning for the model.
-fn cli_safe_positional(text: &str) -> std::borrow::Cow<'_, str> {
-    if text.starts_with('-') {
-        std::borrow::Cow::Owned(format!(" {text}"))
-    } else {
-        std::borrow::Cow::Borrowed(text)
     }
 }

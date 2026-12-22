@@ -2661,6 +2661,14 @@ pub fn truncate_str(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// The effort value is spliced into a `-c key="value"` TOML override, so only
+/// plain words are accepted; anything else could inject other config keys.
+fn safe_reasoning_effort(raw: &str) -> Option<&str> {
+    let eff = raw.trim();
+    (!eff.is_empty() && eff.len() <= 16 && eff.bytes().all(|b| b.is_ascii_alphabetic()))
+        .then_some(eff)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2878,24 +2886,15 @@ mod tests {
         assert!(qp.prompt.contains("follow up fix"));
         assert!(qp.prompt.contains("1 image(s)"));
     }
-}
-
-/// The effort value is spliced into a `-c key="value"` TOML override, so only
-/// plain words are accepted; anything else could inject other config keys.
-fn safe_reasoning_effort(raw: &str) -> Option<&str> {
-    let eff = raw.trim();
-    (!eff.is_empty() && eff.len() <= 16 && eff.bytes().all(|b| b.is_ascii_alphabetic())).then_some(eff)
-}
-
-#[cfg(test)]
-mod effort_tests {
-    use super::safe_reasoning_effort;
 
     #[test]
     fn effort_rejects_toml_injection() {
         assert_eq!(safe_reasoning_effort(" high "), Some("high"));
         assert_eq!(safe_reasoning_effort("xhigh"), Some("xhigh"));
-        assert_eq!(safe_reasoning_effort("high\"\nsandbox_mode=\"danger-full-access"), None);
+        assert_eq!(
+            safe_reasoning_effort("high\"\nsandbox_mode=\"danger-full-access"),
+            None
+        );
         assert_eq!(safe_reasoning_effort(""), None);
     }
 }

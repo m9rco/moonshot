@@ -443,7 +443,10 @@ mod tests {
         for _ in 0..(MAX_PENDING + 10) {
             let (mut c, s) = tokio::io::duplex(8192);
             let b = broker.clone();
-            let t = tokio::spawn(async move { b.handle("/redlander/register", "", s, live_flag()).await });
+            let t =
+                tokio::spawn(
+                    async move { b.handle("/redlander/register", "", s, live_flag()).await },
+                );
             pairing::write_control(
                 &mut c,
                 &Request::Register {
@@ -456,7 +459,13 @@ mod tests {
             pairing::checked_reply(pairing::read_control(&mut c).await?)?;
             t.await??;
         }
-        let pending = broker.records.lock().await.iter().filter(|r| r.device.is_none()).count();
+        let pending = broker
+            .records
+            .lock()
+            .await
+            .iter()
+            .filter(|r| r.device.is_none())
+            .count();
         assert_eq!(pending, MAX_PENDING);
         let _ = fs::remove_dir_all(&dir);
         Ok(())
