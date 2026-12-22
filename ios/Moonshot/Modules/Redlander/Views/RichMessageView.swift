@@ -7,6 +7,9 @@ import SwiftUI
 struct RichMessageView: View {
     let text: String
     var isUserBubble: Bool = false
+    /// Set to false for text that is still changing (the streaming bubble), so
+    /// every partial version doesn't get hashed into and evict the shared parse cache.
+    var cacheable: Bool = true
 
     private enum AlertStyle {
         case note, tip, important, warning, caution
@@ -110,19 +113,32 @@ struct RichMessageView: View {
     }
 
     private var parsedMessage: ParsedMessageBox {
+        guard cacheable else {
+            // One-slot memo: `blocks` and `extraGalleryMedia` both read this per body pass.
+            if let last = Self.lastUncached, last.text == text { return last.box }
+            let box = Self.parse(text)
+            Self.lastUncached = (text, box)
+            return box
+        }
         let key = Self.hashKey("msg", text)
         if let hit = Self.parsedMessageCache.object(forKey: key) {
             return hit
         }
-        let parsedBlocks = Self.parseBlocks(text)
+        let box = Self.parse(text)
+        Self.parsedMessageCache.setObject(box, forKey: key)
+        return box
+    }
+
+    private static var lastUncached: (text: String, box: ParsedMessageBox)?
+
+    private static func parse(_ text: String) -> ParsedMessageBox {
+        let parsedBlocks = parseBlocks(text)
         let alreadyInline = Set(parsedBlocks.compactMap { b -> String? in
             if case let .media(_, item) = b { return item.rawTarget }
             return nil
         })
-        let extra = Self.extractMediaRefs(from: text, excluding: alreadyInline)
-        let box = ParsedMessageBox(blocks: parsedBlocks, extraMedia: extra)
-        Self.parsedMessageCache.setObject(box, forKey: key)
-        return box
+        let extra = extractMediaRefs(from: text, excluding: alreadyInline)
+        return ParsedMessageBox(blocks: parsedBlocks, extraMedia: extra)
     }
 
     private var blocks: [Block] {

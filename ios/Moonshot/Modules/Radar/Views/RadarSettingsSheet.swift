@@ -14,6 +14,9 @@ struct RadarSettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let profile = magpie.activeProfile {
+                    PlaintextTransportWarning(url: MagpieGatewayProfile.normalizeBaseURL(profile.baseURL))
+                }
                 // 1. Primary Model & Automatic Failover Chain
                 Section {
                     NavigationLink {

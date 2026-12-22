@@ -335,11 +335,12 @@ actor MagpieClient {
         apiKey: String,
         sessionID: String
     ) async throws -> MagpieSignInSession {
-        try await request(
+        let segment = try Self.pathSegment(sessionID)
+        return try await request(
             profile: profile,
             apiKey: apiKey,
             method: "GET",
-            path: "/v1/magpie/admin/signin/\(sessionID)"
+            path: "/v1/magpie/admin/signin/\(segment)"
         )
     }
 
@@ -350,11 +351,12 @@ actor MagpieClient {
         callbackURL: String
     ) async throws -> MagpieSignInSession {
         struct Body: Encodable { let url: String }
+        let segment = try Self.pathSegment(sessionID)
         return try await request(
             profile: profile,
             apiKey: apiKey,
             method: "POST",
-            path: "/v1/magpie/admin/signin/\(sessionID)/callback",
+            path: "/v1/magpie/admin/signin/\(segment)/callback",
             body: Body(url: callbackURL)
         )
     }
@@ -364,13 +366,27 @@ actor MagpieClient {
         apiKey: String,
         sessionID: String
     ) async throws {
+        let segment = try Self.pathSegment(sessionID)
         let _: EmptyResponse = try await request(
             profile: profile,
             apiKey: apiKey,
             method: "POST",
-            path: "/v1/magpie/admin/signin/\(sessionID)/cancel",
+            path: "/v1/magpie/admin/signin/\(segment)/cancel",
             body: EmptyBody()
         )
+    }
+
+    private static let pathSegmentAllowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    /// Percent-encodes a server-supplied id for use as one URL path segment, so
+    /// it can't add `/`, `?`, `#` or `..` to the request path.
+    static func pathSegment(_ raw: String) throws -> String {
+        guard !raw.isEmpty, raw.count <= 256, raw != ".", raw != "..",
+              let encoded = raw.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed)
+        else { throw MagpieClientError.invalidEndpoint }
+        return encoded
     }
 
     // MARK: - Core HTTP Engine

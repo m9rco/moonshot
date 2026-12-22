@@ -24,6 +24,9 @@ use tokio::{
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const MAX_HOSTS: usize = 128;
+/// Unauthenticated registrations awaiting phone approval. When full, the oldest
+/// pending entry is evicted so anonymous floods can never lock out pairing.
+const MAX_PENDING: usize = 32;
 const MAX_TUNNELS_PER_HOST: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,6 +139,22 @@ impl Broker {
         records.retain(|r| r.device.is_some() || now.saturating_sub(r.created) <= PAIR_TTL_SECS);
     }
 
+    /// Make room for one more pending registration without touching approved hosts.
+    fn evict_oldest_pending(records: &mut Vec<Record>) {
+        while records.iter().filter(|r| r.device.is_none()).count() >= MAX_PENDING {
+            let Some(oldest) = records
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.device.is_none())
+                .min_by_key(|(_, r)| r.created)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            records.remove(oldest);
+        }
+    }
+
     fn prune_dead_tunnels(queue: &mut VecDeque<StandbyTunnel>) {
         queue.retain(|t| t.is_alive());
     }
@@ -150,6 +169,7 @@ impl Broker {
                 let mut records = self.records.lock().await;
                 let now = pairing::now_secs();
                 Self::prune_expired(&mut records, now);
+                Self::evict_oldest_pending(&mut records);
                 ensure!(records.len() < MAX_HOSTS, "host registry limit reached");
 
                 let token_hash = pairing::hash_secret(&token);
@@ -406,6 +426,40 @@ mod tests {
 
     fn live_flag() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(true))
+    }
+
+    #[tokio::test]
+    async fn anonymous_registration_flood_cannot_lock_out_pairing() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "redlander-broker-flood-{}",
+            pairing::random_secret_hex()
+        ));
+        let broker = Arc::new(Broker::open(dir.clone())?);
+        let host = HostInfo {
+            name: "flood".into(),
+            user: "x".into(),
+            pin: IdentityKey::generate().fingerprint(),
+        };
+        for _ in 0..(MAX_PENDING + 10) {
+            let (mut c, s) = tokio::io::duplex(8192);
+            let b = broker.clone();
+            let t = tokio::spawn(async move { b.handle("/redlander/register", "", s, live_flag()).await });
+            pairing::write_control(
+                &mut c,
+                &Request::Register {
+                    token: pairing::random_secret_hex(),
+                    code: pairing::random_secret_hex(),
+                    host: host.clone(),
+                },
+            )
+            .await?;
+            pairing::checked_reply(pairing::read_control(&mut c).await?)?;
+            t.await??;
+        }
+        let pending = broker.records.lock().await.iter().filter(|r| r.device.is_none()).count();
+        assert_eq!(pending, MAX_PENDING);
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[tokio::test]

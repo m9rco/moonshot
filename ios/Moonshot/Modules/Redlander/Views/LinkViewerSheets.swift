@@ -15,11 +15,63 @@ final class RemoteMediaCache {
     private let imageCache = NSCache<NSString, UIImage>()
     private let diskDir: URL
 
+    /// Decrypted media on disk is trimmed (least recently used first) to this size.
+    static let diskLimitBytes: Int64 = 200 * 1024 * 1024
+    private let trimQueue = DispatchQueue(label: "dev.redlander.media-cache-trim", qos: .utility)
+
     private init() {
         imageCache.countLimit = 120
         imageCache.totalCostLimit = 96 * 1024 * 1024
         diskDir = FileManager.default.temporaryDirectory.appendingPathComponent("redlander-media-cache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: diskDir,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        trimDiskCacheInBackground()
+    }
+
+    /// Size of a cached file, or nil if it's missing. A hit refreshes the file's
+    /// modification date, which the trimmer uses as its LRU clock.
+    func cachedFileSize(_ url: URL) -> UInt64? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        return size.uint64Value
+    }
+
+    func trimDiskCacheInBackground(limit: Int64 = RemoteMediaCache.diskLimitBytes) {
+        let dir = diskDir
+        trimQueue.async { Self.trimDisk(at: dir, limit: limit) }
+    }
+
+    /// Deletes the least recently used files until the directory fits `limit`.
+    /// In-progress `.part-` files are left alone unless they are over an hour old.
+    static func trimDisk(at dir: URL, limit: Int64, now: Date = Date()) {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]
+        ) else { return }
+        var files: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            let date = values.contentModificationDate ?? .distantPast
+            if url.lastPathComponent.contains(".part-") {
+                if now.timeIntervalSince(date) > 3600 { try? FileManager.default.removeItem(at: url) }
+                continue
+            }
+            total += size
+            files.append((url, size, date))
+        }
+        guard total > limit else { return }
+        for file in files.sorted(by: { $0.date < $1.date }) {
+            guard total > limit else { break }
+            if (try? FileManager.default.removeItem(at: file.url)) != nil {
+                total -= file.size
+            }
+        }
     }
 
     private func hashKey(hostScope: String, path: String, variant: String = "full") -> String {
@@ -40,8 +92,11 @@ final class RemoteMediaCache {
         )
     }
 
-    func diskURL(hostScope: String, path: String, ext: String) -> URL {
-        diskDir.appendingPathComponent("\(hashKey(hostScope: hostScope, path: path, variant: "disk")).\(ext)")
+    /// `size` (when known) is folded into the key so an edited remote file gets a fresh entry.
+    /// The protocol doesn't expose mtime, so size is the only version signal available.
+    func diskURL(hostScope: String, path: String, ext: String, size: UInt64? = nil) -> URL {
+        let variant = size.map { "disk-\($0)" } ?? "disk"
+        return diskDir.appendingPathComponent("\(hashKey(hostScope: hostScope, path: path, variant: variant)).\(ext)")
     }
 }
 
@@ -404,7 +459,7 @@ struct WebMediaViewerSheet: View {
             } else {
                 do {
                     let (data, _) = try await URLSession.shared.data(from: url)
-                    if let img = UIImage(data: data) {
+                    if let img = await ImageDownsampler.decode(data: data) {
                         loadedImage = img
                     } else {
                         loadError = "Unsupported image format"
@@ -967,6 +1022,7 @@ struct RemoteFileViewerSheet: View {
             let fileURL = try await store.downloadRemoteBinaryFile(
                 path: currentTarget.path,
                 preferredFilename: res.filename,
+                expectedSize: res.sizeBytes,
                 onProgress: { rec, tot in
                     downloadReceived = rec
                     downloadTotal = max(tot, Int64(res.sizeBytes))
@@ -1004,8 +1060,7 @@ struct RemoteFileViewerSheet: View {
 
             // 1. Inline image <= 8 MiB
             if isImageMime, let b64 = res.dataBase64,
-               let data = Data(base64Encoded: b64),
-               let img = UIImage(data: data)
+               let img = await ImageDownsampler.decode(base64: b64)
             {
                 loadedImage = img
                 if let scope = store.activeHost?.id.uuidString {
@@ -1023,13 +1078,10 @@ struct RemoteFileViewerSheet: View {
                 let cachedURL = RemoteMediaCache.shared.diskURL(
                     hostScope: hostScope,
                     path: currentTarget.path,
-                    ext: ext.isEmpty ? "mp4" : ext
+                    ext: ext.isEmpty ? "mp4" : ext,
+                    size: res.sizeBytes
                 )
-                if FileManager.default.fileExists(atPath: cachedURL.path),
-                   let attrs = try? FileManager.default.attributesOfItem(atPath: cachedURL.path),
-                   let sz = attrs[.size] as? NSNumber,
-                   sz.uint64Value == res.sizeBytes
-                {
+                if RemoteMediaCache.shared.cachedFileSize(cachedURL) == res.sizeBytes {
                     localMediaURL = cachedURL
                     isStreamingVideo = false
                     let player = AVPlayer(url: cachedURL)
@@ -1069,6 +1121,7 @@ struct RemoteFileViewerSheet: View {
                 let fileURL = try await store.downloadRemoteBinaryFile(
                     path: currentTarget.path,
                     preferredFilename: res.filename,
+                    expectedSize: res.sizeBytes,
                     onProgress: { rec, tot in
                         downloadReceived = rec
                         downloadTotal = max(tot, Int64(res.sizeBytes))
@@ -1078,7 +1131,7 @@ struct RemoteFileViewerSheet: View {
                 isDownloadingMedia = false
 
                 if isImageMime {
-                    if let data = try? Data(contentsOf: fileURL), let img = UIImage(data: data) {
+                    if let img = await ImageDownsampler.decode(url: fileURL) {
                         loadedImage = img
                         if let scope = store.activeHost?.id.uuidString {
                             RemoteMediaCache.shared.store(image: img, hostScope: scope, path: currentTarget.path, variant: "full")
@@ -1225,6 +1278,7 @@ private final class RedlanderHostSchemeHandler: NSObject, WKURLSchemeHandler {
                     let localURL = try await capturedStore.downloadRemoteBinaryFile(
                         path: hostPath,
                         preferredFilename: res.filename,
+                        expectedSize: res.sizeBytes,
                         onProgress: { _, _ in }
                     )
                     data = try Data(contentsOf: localURL)

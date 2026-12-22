@@ -68,8 +68,28 @@ struct ConversationView: View {
         }
     }
 
-    /// Groups consecutive thinking/tool steps into a sleek collapsible pill when in Clean Mode.
+    /// Memo for `displayItems`, keyed by the store's `entries` revision, so a
+    /// streaming re-render doesn't regroup the whole transcript.
+    private final class DisplayItemsMemo {
+        var key: (store: ObjectIdentifier, revision: Int, expanded: Bool)?
+        var items: [DisplayItem] = []
+    }
+    @State private var displayItemsMemo = DisplayItemsMemo()
+
     private var displayItems: [DisplayItem] {
+        let store = ObjectIdentifier(self.store), revision = self.store.entriesRevision
+        let expanded = reading.expandedTools
+        if let key = displayItemsMemo.key, key.store == store, key.revision == revision, key.expanded == expanded {
+            return displayItemsMemo.items
+        }
+        let items = groupedDisplayItems
+        displayItemsMemo.key = (store, revision, expanded)
+        displayItemsMemo.items = items
+        return items
+    }
+
+    /// Groups consecutive thinking/tool steps into a sleek collapsible pill when in Clean Mode.
+    private var groupedDisplayItems: [DisplayItem] {
         if reading.expandedTools {
             return store.entries.map { .single($0) }
         }
@@ -681,7 +701,7 @@ struct ConversationView: View {
                         }
 
                         if !store.streamingBuffer.isEmpty {
-                            RichMessageView(text: store.streamingBuffer)
+                            RichMessageView(text: store.streamingBuffer, cacheable: false)
                                 .padding(.horizontal, 4)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .id("streaming-tail")

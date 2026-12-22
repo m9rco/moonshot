@@ -105,7 +105,7 @@ struct ConversationComposer: View {
                 for (idx, item) in items.enumerated() {
                     do {
                         if let file = try await AttachmentLoader.fromPhotosItem(item, index: idx) {
-                            target.files.append(file)
+                            try AttachmentLoader.append(file, to: &target.files)
                         }
                     } catch { failure = error.localizedDescription }
                 }
@@ -113,9 +113,15 @@ struct ConversationComposer: View {
             }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            do {
-                for url in try result.get().prefix(5) { draft.files.append(try AttachmentLoader.fromFileURL(url)) }
-            } catch { failure = error.localizedDescription }
+            let target = draft
+            Task {
+                do {
+                    for url in try result.get().prefix(5) {
+                        let file = try await AttachmentLoader.fromFileURL(url)
+                        try AttachmentLoader.append(file, to: &target.files)
+                    }
+                } catch { failure = error.localizedDescription }
+            }
         }
         .alert("附件加载失败", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("好", role: .cancel) {}
@@ -139,7 +145,7 @@ struct ConversationComposer: View {
             Button {
                 if let image = UIPasteboard.general.image,
                    let file = AttachmentLoader.fromUIImage(image, filename: "clipboard-\(Int(Date().timeIntervalSince1970)).jpg") {
-                    draft.files.append(file)
+                    do { try AttachmentLoader.append(file, to: &draft.files) } catch { failure = error.localizedDescription }
                 } else { failure = "剪贴板中没有可用的图片。" }
             } label: { Label("粘贴图片", systemImage: "doc.on.clipboard") }
             Section("插入快捷指令") {

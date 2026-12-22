@@ -35,8 +35,13 @@ final class AppStore: ObservableObject {
     @Published var workspaces: [String] = []
     let workspaceActions = WorkspaceActions()
     @Published var sessions: [AgentSession] = [] {
-        didSet { if oldValue != sessions { onStateChange?() } }
+        didSet {
+            sessionsRevision &+= 1
+            if oldValue != sessions { onStateChange?() }
+        }
     }
+    /// Bumped on every `sessions` write; lets `TaskCenter.rows` reuse its last result.
+    private(set) var sessionsRevision = 0
     // Only a completed list RPC advances freshness. A cached or optimistic update cannot do so.
     private(set) var lastListSync: Date?
     var onListSync: (() -> Void)?
@@ -92,7 +97,11 @@ final class AppStore: ObservableObject {
     @Published var recentlyArchivedSession: AgentSession?
 
     @Published var activeSession: AgentSession?
-    @Published var entries: [TranscriptEntry] = []
+    @Published var entries: [TranscriptEntry] = [] {
+        didSet { entriesRevision &+= 1 }
+    }
+    /// Bumped on every `entries` write so views can memoize derived layouts cheaply.
+    private(set) var entriesRevision = 0
     @Published var pendingInteraction: AgentInteraction?
     @Published var liveFocus: String?
     @Published var taskSteps: [TaskStep] = []
@@ -104,8 +113,16 @@ final class AppStore: ObservableObject {
     @Published var loadedEntryLimit: Int = 150
     @Published var isLoadingEarlierEntries = false
     @Published var hasReachedHistoryStart = false
+    /// Published, throttled copy of the in-progress assistant text (see `appendStreamDelta`).
     @Published var streamingBuffer: String = ""
     @Published var conversationError: String?
+
+    /// Authoritative streaming text. Deltas land here immediately and are
+    /// published to `streamingBuffer` at most every `streamFlushInterval`.
+    private var liveStream = ""
+    private var streamFlushTask: Task<Void, Never>?
+    private var lastStreamFlush: TimeInterval = 0
+    static let streamFlushInterval: TimeInterval = 0.08
 
     var canLoadEarlierEntries: Bool {
         !hasReachedHistoryStart
@@ -133,9 +150,12 @@ final class AppStore: ObservableObject {
     /// Stale-while-revalidate memory caches so switching hosts or reopening chats renders at 0ms.
     private var cachedOverviewByHost: [UUID: HostOverview] = [:]
     private var cachedSessionsByHost: [UUID: [AgentSession]] = [:]
-    private var cachedEntriesBySession: [String: [TranscriptEntry]] = [:]
+    private var cachedEntriesBySession = LRUCache<String, [TranscriptEntry]>(capacity: AppStore.sessionCacheCapacity)
+    static let sessionCacheCapacity = 24
+    private var memoryObserver: MemoryPressureObserver?
 
     init(prepareDevice: Bool = true) {
+        memoryObserver = MemoryPressureObserver { [weak self] in self?.purgeCachesForMemoryPressure() }
         guard prepareDevice else { return }
         loadHosts()
         refreshDeviceIdentityAndBootstrap()
@@ -764,7 +784,7 @@ final class AppStore: ObservableObject {
             recentlyArchivedSession = updated
             if activeSession?.id == session.id && activeSession?.agent == session.agent {
                 queuedPrompts = []
-                streamingBuffer = ""
+                clearStreaming()
             }
         } else {
             archivedSessions.removeAll { $0.id == session.id && $0.agent == session.agent }
@@ -879,21 +899,19 @@ final class AppStore: ObservableObject {
         let client = self.client
         let res = try await client.readFile(path: path, thumbnailMaxPx: thumbnailMaxPx)
         guard self.client === client else { throw CancellationError() }
-        if let b64 = res.dataBase64,
-           let data = Data(base64Encoded: b64),
-           let img = UIImage(data: data)
-        {
+        if let b64 = res.dataBase64, let img = await ImageDownsampler.decode(base64: b64) {
+            guard self.client === client else { throw CancellationError() }
             RemoteMediaCache.shared.store(image: img, hostScope: hostScope, path: path, variant: variant)
             return img
         }
         let localURL = try await downloadRemoteBinaryFile(
             path: path,
             preferredFilename: res.filename,
+            expectedSize: res.sizeBytes,
             onProgress: { _, _ in }
         )
         guard self.client === client else { throw CancellationError() }
-        let data = try Data(contentsOf: localURL)
-        guard let img = UIImage(data: data) else {
+        guard let img = await ImageDownsampler.decode(url: localURL) else {
             throw AgentClientError.rpcError("Unable to decode image (\(res.filename)).")
         }
         RemoteMediaCache.shared.store(image: img, hostScope: hostScope, path: path, variant: "full")
@@ -902,103 +920,51 @@ final class AppStore: ObservableObject {
 
     /// Streams arbitrary-size binary media (videos, recordings, large images) over E2E chunks into
     /// a cached local temp file preserving its extension (required by AVPlayer).
+    /// Chunk decoding and file writes run off the main actor; `onProgress` is called on it.
+    /// `expectedSize` (the size reported by `file.read`) is part of the cache key, so an edited
+    /// remote file isn't served stale.
     func downloadRemoteBinaryFile(
         path: String,
         preferredFilename: String? = nil,
+        expectedSize: UInt64? = nil,
         onProgress: @escaping @MainActor (Int64, Int64) -> Void
     ) async throws -> URL {
         let hostScope = activeHost?.id.uuidString ?? "host"
         let ext = ((preferredFilename ?? path) as NSString).pathExtension.lowercased()
         let safeExt = ext.isEmpty ? "bin" : ext
-        let cachedURL = RemoteMediaCache.shared.diskURL(hostScope: hostScope, path: path, ext: safeExt)
-        if FileManager.default.fileExists(atPath: cachedURL.path),
-           let attrs = try? FileManager.default.attributesOfItem(atPath: cachedURL.path),
-           let sz = attrs[.size] as? NSNumber,
-           sz.int64Value > 0
-        {
-            onProgress(sz.int64Value, sz.int64Value)
+        let cachedURL = RemoteMediaCache.shared.diskURL(hostScope: hostScope, path: path, ext: safeExt,
+                                                        size: expectedSize)
+        if let size = RemoteMediaCache.shared.cachedFileSize(cachedURL), size > 0 {
+            onProgress(Int64(size), Int64(size))
             return cachedURL
         }
 
+        let background = BackgroundTaskToken("moonshot.download")
+        defer { background.end() }
         let partURL = cachedURL.appendingPathExtension("part-\(UUID().uuidString)")
-        FileManager.default.createFile(atPath: partURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: partURL)
         var succeeded = false
         defer {
-            try? handle.close()
             if !succeeded {
                 try? FileManager.default.removeItem(at: partURL)
             }
         }
 
-        let chunkSize = 2 * 1024 * 1024
-        var writtenBytes: UInt64 = 0
-
-        // First chunk establishes `totalSize` and handles small files in a single RTT.
-        try Task.checkCancellation()
         let rpcClient = client
-        let firstChunk = try await rpcClient.readFileChunk(path: path, offset: 0, length: chunkSize)
+        try await ChunkedDownload.download(
+            to: partURL,
+            fetch: { offset, length in
+                try await rpcClient.readFileChunk(path: path, offset: offset, length: length)
+            },
+            onChunk: { [weak self] received, total in
+                guard let self, self.client === rpcClient else { throw CancellationError() }
+                onProgress(received, total)
+            }
+        )
         guard client === rpcClient else { throw CancellationError() }
-        if !firstChunk.dataBase64.isEmpty {
-            guard let decoded = Data(base64Encoded: firstChunk.dataBase64) else {
-                throw AgentClientError.rpcError("Corrupt base64 chunk while downloading \(firstChunk.filename)")
-            }
-            if !decoded.isEmpty {
-                try handle.write(contentsOf: decoded)
-                writtenBytes += UInt64(decoded.count)
-            }
-        }
-        onProgress(Int64(writtenBytes), Int64(firstChunk.totalSize))
-
-        // Pipeline up to 3 concurrent chunk fetches in strict offset order to saturate LAN/5G throughput.
-        if !firstChunk.eof && writtenBytes < firstChunk.totalSize {
-            let totalSize = firstChunk.totalSize
-            let maxInFlight = 3
-            var nextRequestOffset = writtenBytes
-            var inFlight: [Task<FileChunkResult, Error>] = []
-            defer {
-                for task in inFlight {
-                    task.cancel()
-                }
-            }
-
-            func enqueueMore() {
-                while inFlight.count < maxInFlight && nextRequestOffset < totalSize {
-                    let reqOffset = nextRequestOffset
-                    let reqLen = Int(min(UInt64(chunkSize), totalSize - reqOffset))
-                    nextRequestOffset += UInt64(reqLen)
-                    inFlight.append(Task {
-                        try await rpcClient.readFileChunk(path: path, offset: reqOffset, length: reqLen)
-                    })
-                }
-            }
-
-            enqueueMore()
-            while !inFlight.isEmpty {
-                try Task.checkCancellation()
-                let headTask = inFlight.removeFirst()
-                let chunk = try await headTask.value
-                guard client === rpcClient else { throw CancellationError() }
-                if !chunk.dataBase64.isEmpty {
-                    guard let decoded = Data(base64Encoded: chunk.dataBase64) else {
-                        throw AgentClientError.rpcError("Corrupt base64 chunk while downloading \(chunk.filename)")
-                    }
-                    if !decoded.isEmpty {
-                        try handle.write(contentsOf: decoded)
-                        writtenBytes += UInt64(decoded.count)
-                    }
-                }
-                onProgress(Int64(writtenBytes), Int64(totalSize))
-                if chunk.eof || writtenBytes >= totalSize {
-                    break
-                }
-                enqueueMore()
-            }
-        }
-        try handle.close()
         try? FileManager.default.removeItem(at: cachedURL)
         try FileManager.default.moveItem(at: partURL, to: cachedURL)
         succeeded = true
+        RemoteMediaCache.shared.trimDiskCacheInBackground()
         return cachedURL
     }
 
@@ -1171,6 +1137,8 @@ final class AppStore: ObservableObject {
         guard !text.isEmpty, canAccess(key), key.matches(detail.session), detail.allowsTaskReply,
               repliesInFlight.insert(key).inserted else { throw TaskReviewError.stale }
         defer { repliesInFlight.remove(key) }
+        let background = BackgroundTaskToken("moonshot.answer")
+        defer { background.end() }
         let client = self.client
         // The server rechecks the exact request token at dispatch. Never retry a write on reconnect.
         let result = try await client.reply(to: detail, prompt: text, answers: answers)
@@ -1194,7 +1162,7 @@ final class AppStore: ObservableObject {
         loadedEntryLimit = min(2000, max(150, entryLimit))
         isLoadingEarlierEntries = false
         hasReachedHistoryStart = false
-        streamingBuffer = ""
+        clearStreaming()
         conversationError = nil
         isLoadingConversation = entries.isEmpty
 
@@ -1270,9 +1238,59 @@ final class AppStore: ObservableObject {
         isLoadingConversation = false
         isLoadingEarlierEntries = false
         hasReachedHistoryStart = false
-        streamingBuffer = ""
+        clearStreaming()
         conversationError = nil
     }
+
+    // MARK: - Streaming text coalescing
+
+    /// Accumulates a delta and publishes at most every `streamFlushInterval`,
+    /// so a fast token stream doesn't re-render the whole conversation per token.
+    /// A trailing flush is always scheduled, so the latest text is never lost.
+    func appendStreamDelta(_ delta: String) {
+        liveStream += delta
+        guard streamFlushTask == nil else { return }
+        let wait = Self.streamFlushInterval - (ProcessInfo.processInfo.systemUptime - lastStreamFlush)
+        if wait <= 0 {
+            flushStream()
+            return
+        }
+        streamFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.streamFlushTask = nil
+            self.flushStream()
+        }
+    }
+
+    private func flushStream() {
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        lastStreamFlush = ProcessInfo.processInfo.systemUptime
+        if streamingBuffer != liveStream { streamingBuffer = liveStream }
+    }
+
+    private func clearStreaming() {
+        streamFlushTask?.cancel()
+        streamFlushTask = nil
+        liveStream = ""
+        if !streamingBuffer.isEmpty { streamingBuffer = "" }
+    }
+
+    /// The complete in-progress text, including deltas not yet published.
+    var pendingStreamText: String { liveStream.isEmpty ? streamingBuffer : liveStream }
+
+    // MARK: - Memory pressure
+
+    /// Drops transcript caches for sessions that aren't on screen. Drafts with
+    /// unsent text are kept; only empty ones are released.
+    func purgeCachesForMemoryPressure() {
+        let activeKey = activeSession.map { modelKey(for: $0) }
+        cachedEntriesBySession.removeAll { key, _ in key != activeKey }
+        drafts.removeAll { _, draft in draft.empty && !draft.submitting }
+    }
+
+    var cachedTranscriptCount: Int { cachedEntriesBySession.count }
 
     private func unsubscribeActive() async {
         guard let (agent, sid) = activeSubscribedKey else { return }
@@ -1300,14 +1318,15 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private var drafts: [String: ConversationDraft] = [:]
+    private var drafts = LRUCache<String, ConversationDraft>(capacity: AppStore.sessionCacheCapacity)
 
     func draft(for session: AgentSession) -> ConversationDraft {
         let key = modelKey(for: session)
-        if let draft = drafts[key] { return draft }
-        drafts = drafts.filter { !$0.value.empty || $0.value.submitting }
+        if let draft = drafts.value(forKey: key) { return draft }
+        drafts.removeAll { _, draft in draft.empty && !draft.submitting }
         let draft = ConversationDraft()
-        drafts[key] = draft
+        // Never evict a draft that is mid-send.
+        drafts.insert(draft, forKey: key) { !$0.submitting }
         return draft
     }
 
@@ -1320,6 +1339,12 @@ final class AppStore: ObservableObject {
     ) async -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || !attachments.isEmpty), var session = activeSession else { return false }
+        if let tooLarge = AttachmentLoader.budgetError(for: attachments) {
+            conversationError = tooLarge
+            return false
+        }
+        let background = BackgroundTaskToken("moonshot.send")
+        defer { background.end() }
         let client = self.client
         conversationError = nil
         let isWaitingDesktop = session.status == .waitingInput && pendingInteraction?.requiresDesktop == true
@@ -1549,6 +1574,9 @@ final class AppStore: ObservableObject {
         model: String? = nil,
         attachments: [PendingAttachment] = []
     ) async throws -> AgentSession {
+        if let tooLarge = AttachmentLoader.budgetError(for: attachments) {
+            throw AgentClientError.rpcError(tooLarge)
+        }
         let client = self.client
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let payloads = attachments.map { $0.toPayload() }
@@ -1572,7 +1600,8 @@ final class AppStore: ObservableObject {
               connectionState.isConnected, isNetworkAvailable else { throw AgentClientError.notConnected }
         let client = self.client
         creating = true
-        defer { creating = false; earlyBindings.removeAll() }
+        let background = BackgroundTaskToken("moonshot.create")
+        defer { creating = false; earlyBindings.removeAll(); background.end() }
         let res: SessionRunResult
         do {
             res = try await request()
@@ -1628,7 +1657,7 @@ final class AppStore: ObservableObject {
                 model: model
             )
         ]
-        streamingBuffer = ""
+        clearStreaming()
         conversationError = nil
         activeSubscribedKey = (agent, res.sessionId)
         if placeholder.id == "pending-" + res.runId, let event = earlyBindings[res.runId], event.agent == agent {
@@ -1664,7 +1693,7 @@ final class AppStore: ObservableObject {
             if activeSession?.id == session.id && activeSession?.agent == session.agent {
                 activeSession = session
                 pendingInteraction = nil
-                streamingBuffer = ""
+                clearStreaming()
                 conversationError = nil
             }
             updateSessionInList(session)
@@ -1835,7 +1864,7 @@ final class AppStore: ObservableObject {
         }
 
         if let delta = event.deltaText, !delta.isEmpty {
-            streamingBuffer += delta
+            appendStreamDelta(delta)
         }
 
         if let entry = event.entry {
@@ -1845,9 +1874,7 @@ final class AppStore: ObservableObject {
                 pendingInteraction = nil
             }
             if entry.kind == .assistant {
-                if !streamingBuffer.isEmpty {
-                    streamingBuffer = ""
-                }
+                clearStreaming()
                 conversationError = nil
             }
             let incomingTrim = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1886,12 +1913,13 @@ final class AppStore: ObservableObject {
         if event.eventType == "completed" {
             Haptics.notify(.success)
             conversationError = nil
-            if !streamingBuffer.isEmpty {
+            let tail = pendingStreamText
+            if !tail.isEmpty {
                 entries.append(
                     TranscriptEntry(
                         id: UUID().uuidString,
                         kind: .assistant,
-                        text: streamingBuffer.trimmingCharacters(in: .whitespacesAndNewlines),
+                        text: tail.trimmingCharacters(in: .whitespacesAndNewlines),
                         toolName: nil,
                         toolArgs: nil,
                         toolOutput: nil,
@@ -1900,8 +1928,8 @@ final class AppStore: ObservableObject {
                         model: nil
                     )
                 )
-                streamingBuffer = ""
             }
+            clearStreaming()
             current.status = .idle
             if pendingInteraction?.requiresDesktop == true {
                 pendingInteraction = nil

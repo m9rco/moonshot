@@ -224,7 +224,36 @@ final class TaskCenter: ObservableObject {
     return worker.connectionState.isConnected && worker.isNetworkAvailable && worker.lastListSync != nil
   }
 
+  private struct RowsKey: Equatable {
+    struct Part: Equatable {
+      let host: HostProfile
+      let worker: ObjectIdentifier?
+      let synced: Date?
+      let online: Bool
+      let revision: Int
+    }
+    let parts: [Part]
+    let deletedRevision: Int
+  }
+  private var rowsMemo: (key: RowsKey, rows: [HostTask])?
+  private var deletedRevision = 0
+
+  /// Read several times per render, so the sorted result is reused until a
+  /// monitored host, its worker, its session list or the deleted set changes.
   var rows: [HostTask] {
+    let hosts = monitored
+    let key = RowsKey(parts: hosts.map { host in
+      let worker = workers[host.id]
+      return RowsKey.Part(host: host, worker: worker.map(ObjectIdentifier.init), synced: worker?.lastListSync,
+                          online: online(host.id), revision: worker?.sessionsRevision ?? 0)
+    }, deletedRevision: deletedRevision)
+    if let rowsMemo, rowsMemo.key == key { return rowsMemo.rows }
+    let rows = buildRows(hosts)
+    rowsMemo = (key, rows)
+    return rows
+  }
+
+  private func buildRows(_ monitored: [HostProfile]) -> [HostTask] {
     var seen = Set<HostTaskID>()
     var rows: [HostTask] = []
     for host in monitored {
@@ -263,6 +292,7 @@ final class TaskCenter: ObservableObject {
   private func setDeletedFailures(_ removed: [String: HostTask.FailureRevision], on hostID: UUID) {
     guard (deletedFailures[hostID] ?? [:]) != removed else { return }
     deletedFailures[hostID] = removed.isEmpty ? nil : removed
+    deletedRevision &+= 1
     if deletedFailures.isEmpty {
       defaults.removeObject(forKey: Self.deletedKey)
     } else {

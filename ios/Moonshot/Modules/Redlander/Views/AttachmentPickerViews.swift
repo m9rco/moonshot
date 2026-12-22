@@ -7,7 +7,37 @@ import UniformTypeIdentifiers
 /// Utilities for loading images from PhotosPicker / clipboard and arbitrary files from `.fileImporter`.
 enum AttachmentLoader {
     static let maxFileBytes = 8 * 1024 * 1024
+    /// Raw bytes allowed across all attachments of one message. Base64 inflates
+    /// this by 4/3, which keeps the request under the 12 MiB E2E frame limit.
+    static let maxTotalBytes = 8 * 1024 * 1024
     static let maxImageDimension: CGFloat = 2048
+
+    static func attachmentError(_ message: String, code: Int) -> NSError {
+        NSError(domain: "RedlanderAttachment", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private static func sizeText(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    /// A user-facing message when the attachments exceed the per-message budget, else nil.
+    static func budgetError(for attachments: [PendingAttachment]) -> String? {
+        let total = attachments.reduce(0) { $0 + $1.data.count }
+        guard total > maxTotalBytes else { return nil }
+        return "附件总大小 \(sizeText(total)) 超过每条消息 \(sizeText(maxTotalBytes)) 的上限，请移除部分附件后再发送。"
+    }
+
+    /// Appends `file` only if the running total stays within the per-message budget.
+    static func append(_ file: PendingAttachment, to files: inout [PendingAttachment]) throws {
+        let total = files.reduce(0) { $0 + $1.data.count } + file.data.count
+        guard total <= maxTotalBytes else {
+            throw attachmentError(
+                "添加「\(file.filename)」后附件总大小为 \(sizeText(total))，超过每条消息 \(sizeText(maxTotalBytes)) 的上限。",
+                code: 3
+            )
+        }
+        files.append(file)
+    }
 
     static func fromUIImage(_ image: UIImage, filename: String = "image.jpg") -> PendingAttachment? {
         let resized = resizeIfNeeded(image, maxDimension: maxImageDimension)
@@ -21,37 +51,59 @@ enum AttachmentLoader {
     }
 
     static func fromPhotosItem(_ item: PhotosPickerItem, index: Int) async throws -> PendingAttachment? {
+        let ts = Int(Date().timeIntervalSince1970)
+        // Videos arrive as a file so the size can be checked before anything is read into memory.
+        if item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }),
+           let movie = try await item.loadTransferable(type: PickedMovie.self)
+        {
+            defer { try? FileManager.default.removeItem(at: movie.url) }
+            let ext = movie.url.pathExtension.isEmpty ? "mp4" : movie.url.pathExtension.lowercased()
+            let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? (ext == "mov" ? "video/quicktime" : "video/mp4")
+            return try await Task.detached(priority: .userInitiated) {
+                let data = try Data(contentsOf: movie.url)
+                return PendingAttachment(
+                    filename: "media-\(ts)-\(index).\(ext)",
+                    mimeType: mime,
+                    data: data,
+                    thumbnail: videoThumbnail(at: movie.url)
+                )
+            }.value
+        }
         guard let raw = try await item.loadTransferable(type: Data.self), !raw.isEmpty else {
             return nil
         }
-        let ts = Int(Date().timeIntervalSince1970)
-        if let img = UIImage(data: raw) {
-            return fromUIImage(img, filename: "photo-\(ts)-\(index).jpg")
-        }
-        guard raw.count <= maxFileBytes else {
-            throw NSError(
-                domain: "RedlanderAttachment",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Selected video/file exceeds 8 MB upload limit (\(ByteCountFormatter.string(fromByteCount: Int64(raw.count), countStyle: .file)))."]
-            )
-        }
         let ut = item.supportedContentTypes.first
-        let ext = ut?.preferredFilenameExtension ?? "mp4"
-        let mime = ut?.preferredMIMEType ?? (ext == "mov" ? "video/quicktime" : "video/mp4")
-        let thumb: UIImage? = mime.hasPrefix("video/") ? videoThumbnail(from: raw, ext: ext) : nil
-        return PendingAttachment(
-            filename: "media-\(ts)-\(index).\(ext)",
-            mimeType: mime,
-            data: raw,
-            thumbnail: thumb
-        )
+        return try await Task.detached(priority: .userInitiated) { () throws -> PendingAttachment? in
+            if let img = ImageDownsampler.image(data: raw, maxPixel: maxImageDimension) {
+                return fromUIImage(img, filename: "photo-\(ts)-\(index).jpg")
+            }
+            guard raw.count <= maxFileBytes else {
+                throw attachmentError(
+                    "所选视频或文件 \(sizeText(raw.count)) 超过单个附件 8 MB 的上限。",
+                    code: 2
+                )
+            }
+            let ext = ut?.preferredFilenameExtension ?? "mp4"
+            let mime = ut?.preferredMIMEType ?? (ext == "mov" ? "video/quicktime" : "video/mp4")
+            let thumb: UIImage? = mime.hasPrefix("video/") ? videoThumbnail(from: raw, ext: ext) : nil
+            return PendingAttachment(
+                filename: "media-\(ts)-\(index).\(ext)",
+                mimeType: mime,
+                data: raw,
+                thumbnail: thumb
+            )
+        }.value
     }
 
     static func videoThumbnail(from data: Data, ext: String) -> UIImage? {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("thumb-\(UUID().uuidString).\(ext)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         guard (try? data.write(to: tmp)) != nil else { return nil }
-        let asset = AVURLAsset(url: tmp)
+        return videoThumbnail(at: tmp)
+    }
+
+    static func videoThumbnail(at url: URL) -> UIImage? {
+        let asset = AVURLAsset(url: url)
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 240, height: 240)
@@ -61,26 +113,30 @@ enum AttachmentLoader {
         return UIImage(cgImage: cg)
     }
 
-    static func fromFileURL(_ url: URL) throws -> PendingAttachment {
+    /// Checks the size from file metadata first, then reads and builds the
+    /// thumbnail off the main thread.
+    static func fromFileURL(_ url: URL) async throws -> PendingAttachment {
+        try await Task.detached(priority: .userInitiated) { try loadFile(url) }.value
+    }
+
+    private static func loadFile(_ url: URL) throws -> PendingAttachment {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
             if accessed { url.stopAccessingSecurityScopedResource() }
         }
-        let data = try Data(contentsOf: url)
-        guard data.count <= maxFileBytes else {
-            throw NSError(
-                domain: "RedlanderAttachment",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "\(url.lastPathComponent) exceeds 8 MB limit."]
-            )
+        let tooLarge = attachmentError("「\(url.lastPathComponent)」超过单个附件 8 MB 的上限。", code: 1)
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > maxFileBytes {
+            throw tooLarge
         }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count <= maxFileBytes else { throw tooLarge }
         let filename = url.lastPathComponent.isEmpty ? "file.bin" : url.lastPathComponent
         let utType = UTType(filenameExtension: url.pathExtension)
         let mime = utType?.preferredMIMEType ?? "application/octet-stream"
         let thumb: UIImage? = if mime.hasPrefix("image/") {
-            UIImage(data: data)
+            ImageDownsampler.image(data: data, maxPixel: 240)
         } else if mime.hasPrefix("video/") {
-            videoThumbnail(from: data, ext: url.pathExtension.isEmpty ? "mp4" : url.pathExtension)
+            videoThumbnail(at: url)
         } else {
             nil
         }
@@ -102,6 +158,30 @@ enum AttachmentLoader {
         format.scale = 1
         return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+}
+
+/// A picked video copied to a temporary file. The size is checked before the
+/// copy, so an oversized clip is rejected without being read into memory.
+struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let source = received.file
+            if let size = try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               size > AttachmentLoader.maxFileBytes {
+                throw AttachmentLoader.attachmentError(
+                    "所选视频 \(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)) 超过单个附件 8 MB 的上限。",
+                    code: 2
+                )
+            }
+            let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("picked-\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: source, to: destination)
+            return PickedMovie(url: destination)
         }
     }
 }

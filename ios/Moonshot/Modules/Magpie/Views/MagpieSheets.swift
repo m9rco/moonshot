@@ -34,6 +34,8 @@ struct MagpieConnectSheet: View {
                         }
                     }
 
+                    PlaintextTransportWarning(url: invite.baseURL)
+
                     if invite.useMTLS {
                         mtlsCheckSection(host: invite.host)
                     }
@@ -76,6 +78,8 @@ struct MagpieConnectSheet: View {
                         TextField("HTTPS 备用端口（可选，如 8443）", text: $fallbackPort)
                             .keyboardType(.numberPad)
                     }
+
+                    PlaintextTransportWarning(url: MagpieGatewayProfile.normalizeBaseURL(baseURL))
 
                     if useMTLS, let host = URL(string: baseURL)?.host {
                         mtlsCheckSection(host: host)
@@ -172,6 +176,11 @@ struct MagpieGatewayListSheet: View {
                                     Text(profile.endpointSummary)
                                         .font(.caption.monospaced())
                                         .foregroundStyle(.secondary)
+                                    if TransportSecurity.isPlaintextToPublicHost(URL(string: profile.baseURL)) {
+                                        Label("明文传输（http），建议改用 https", systemImage: "exclamationmark.triangle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                    }
                                 }
                                 Spacer()
                                 if profile.id == store.activeProfile?.id {

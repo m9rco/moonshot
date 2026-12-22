@@ -107,7 +107,7 @@ struct NewSessionSheet: View {
                     for (idx, item) in items.enumerated() {
                         do {
                             if let att = try await AttachmentLoader.fromPhotosItem(item, index: idx) {
-                                pendingAttachments.append(att)
+                                try AttachmentLoader.append(att, to: &pendingAttachments)
                             }
                         } catch {
                             errorMessage = error.localizedDescription
@@ -123,11 +123,14 @@ struct NewSessionSheet: View {
             ) { result in
                 switch result {
                 case let .success(urls):
-                    for url in urls.prefix(5) {
-                        do {
-                            pendingAttachments.append(try AttachmentLoader.fromFileURL(url))
-                        } catch {
-                            errorMessage = error.localizedDescription
+                    Task {
+                        for url in urls.prefix(5) {
+                            do {
+                                let att = try await AttachmentLoader.fromFileURL(url)
+                                try AttachmentLoader.append(att, to: &pendingAttachments)
+                            } catch {
+                                errorMessage = error.localizedDescription
+                            }
                         }
                     }
                 case let .failure(err):

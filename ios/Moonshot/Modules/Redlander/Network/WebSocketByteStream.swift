@@ -52,10 +52,10 @@ final class WebSocketByteStream: NSObject, URLSessionDelegate, URLSessionTaskDel
     }
 
     func startKeepalive() {
+        // `pingTask` is touched from several threads; read and write it under `closeLock`.
         closeLock.lock()
-        let closed = isClosed
-        closeLock.unlock()
-        guard !closed, pingTask == nil else { return }
+        defer { closeLock.unlock() }
+        guard !isClosed, pingTask == nil else { return }
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
@@ -100,10 +100,11 @@ final class WebSocketByteStream: NSObject, URLSessionDelegate, URLSessionTaskDel
             return
         }
         isClosed = true
+        let ping = pingTask
+        pingTask = nil
         closeLock.unlock()
 
-        pingTask?.cancel()
-        pingTask = nil
+        ping?.cancel()
         task.cancel(with: .normalClosure, reason: nil)
         session.invalidateAndCancel()
     }
