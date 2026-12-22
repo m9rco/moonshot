@@ -26,11 +26,13 @@ import gzip
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import os
 import re
 import signal
+import socket
 import sqlite3
 import sys
 import threading
@@ -40,6 +42,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -166,10 +169,33 @@ def http_get_text(url: str, *, ua: str = BROWSER_UA, timeout: float = 12.0, head
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read()
+        # Bounded read + bounded inflate: a hostile feed cannot exhaust memory.
+        raw = resp.read(MAX_HTTP_BODY_BYTES + 1)[:MAX_HTTP_BODY_BYTES]
         if "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
-            raw = gzip.decompress(raw)
+            inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = inflater.decompress(raw, MAX_HTTP_BODY_BYTES)
         return raw.decode("utf-8", "replace")
+
+
+MAX_HTTP_BODY_BYTES = 8 * 1024 * 1024
+
+
+def is_public_http_url(url: str) -> bool:
+    """Reject deep-dive targets that resolve to loopback, private or metadata
+    addresses, so a crafted item URL cannot reach magpie or the cloud metadata
+    service from this host."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if not ip.is_global or ip.is_multicast:
+                return False
+        return bool(infos)
+    except Exception:
+        return False
 
 
 def http_get_json(url: str, *, ua: str = BROWSER_UA, timeout: float = 12.0, headers: dict[str, str] | None = None) -> Any:
@@ -1491,6 +1517,8 @@ def fetch_article_source_text(url: str, secondary_url: str = "") -> tuple[str, s
         candidates.append(clean)
 
     for target in candidates[:3]:
+        if not is_public_http_url(target):
+            continue
         try:
             body = http_get_text(target, ua=BROWSER_UA, timeout=10.0)
             cleaned = body if target.endswith(".md") else strip_html(body)
@@ -1977,7 +2005,10 @@ def make_handler(store: RadarStore, coord: RadarCoordinator):
                 return
 
             if path == "/v1/editions":
-                limit = int((qs.get("limit") or ["20"])[0])
+                try:
+                    limit = int((qs.get("limit") or ["20"])[0])
+                except ValueError:
+                    limit = 20
                 self._send_json(200, {"editions": store.list_editions(limit=limit)})
                 return
 

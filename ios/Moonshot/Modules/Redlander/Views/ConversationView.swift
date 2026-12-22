@@ -510,8 +510,12 @@ struct ConversationView: View {
                 return .handled
             }
             return .discarded
-        default:
+        case "mailto":
             return .systemAction
+        default:
+            // AI output is untrusted: never hand app deep links (moonshot://,
+            // magpie://, tmuxlink://, tel:, other apps) to the system.
+            return .discarded
         }
     }
 

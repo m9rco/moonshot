@@ -343,6 +343,8 @@ where
     });
 
     // Main loop: read encrypted RPC requests and dispatch them CONCURRENTLY so fast RPCs never stall behind slow ones.
+    // A per-connection cap keeps a buggy or retrying client from spawning unbounded work.
+    let rpc_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_RPCS));
     loop {
         let envelope: WireEnvelope = match reader.read_json().await {
             Ok(env) => env,
@@ -364,8 +366,12 @@ where
         let subs = subscriptions.clone();
         let seen = poll_seen.clone();
         let writer_req = writer.clone();
+        let Ok(slot) = rpc_slots.clone().acquire_owned().await else {
+            break;
+        };
 
         tokio::spawn(async move {
+            let _slot = slot;
             let (response, skip_compression) =
                 dispatch(&mgr, &subs, &seen, id, &method, params).await;
             let mut w = writer_req.lock().await;
@@ -393,6 +399,9 @@ async fn dispatch(
 ) -> (WireEnvelope, bool) {
     let mut skip_compression = method == "file.read_chunk";
     let result: Result<Value> = async {
+        if let Some(sid) = params.get("session_id").and_then(|v| v.as_str()) {
+            anyhow::ensure!(is_safe_session_id(sid), "invalid session_id");
+        }
         match method {
             "ping" => Ok(json!({
                 "ts": chrono::Utc::now().timestamp_millis(),
@@ -684,4 +693,36 @@ async fn dispatch(
         Err(err) => WireEnvelope::err_response(id, err.to_string()),
     };
     (env, skip_compression)
+}
+
+/// Upper bound on requests one phone connection may run at the same time.
+const MAX_CONCURRENT_RPCS: usize = 32;
+
+/// Session ids are opaque tokens from the agents (UUIDs, `agy-…`, `pending-…`).
+/// They are joined into paths and CLI arguments, so reject anything that could
+/// traverse directories or be parsed as a flag.
+fn is_safe_session_id(sid: &str) -> bool {
+    !sid.is_empty()
+        && sid.len() <= 200
+        && !sid.starts_with('-')
+        && !sid.contains("..")
+        && sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'@'))
+}
+
+#[cfg(test)]
+mod session_id_tests {
+    use super::is_safe_session_id;
+
+    #[test]
+    fn session_ids_reject_traversal_and_flags() {
+        assert!(is_safe_session_id("019b3c2a-7d1e-7c21-9a7e-5c1b2d3e4f50"));
+        assert!(is_safe_session_id("agy-3f1c2d4e-0000-4000-8000-000000000000"));
+        assert!(is_safe_session_id("pending-1734850000000"));
+        assert!(!is_safe_session_id("../../tmp/x"));
+        assert!(!is_safe_session_id("a/b"));
+        assert!(!is_safe_session_id("--help"));
+        assert!(!is_safe_session_id(""));
+    }
 }

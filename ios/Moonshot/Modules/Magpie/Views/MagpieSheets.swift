@@ -225,7 +225,11 @@ struct MagpieNewKeySheet: View {
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                         Button {
-                            UIPasteboard.general.string = created.secret
+                            // Secrets stay on this device and expire from the clipboard.
+                            UIPasteboard.general.setItems(
+                                [["public.utf8-plain-text": created.secret]],
+                                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                            )
                             copied = true
                             Haptics.notify(.success)
                         } label: {
@@ -310,7 +314,10 @@ struct MagpieSignInSheet: View {
                                 Spacer()
                                 Text(code).font(.headline.monospaced())
                                 Button("复制") {
-                                    UIPasteboard.general.string = code
+                                    UIPasteboard.general.setItems(
+                                        [["public.utf8-plain-text": code]],
+                                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+                                    )
                                     Haptics.notify(.success)
                                 }
                                 .buttonStyle(.bordered)

@@ -1,10 +1,40 @@
 [Unit]
 Description=Tmux Link public relay
 After=network.target
+
 [Service]
 User=tmuxrelay
-ExecStart=/usr/local/bin/tmux-link-center 127.0.0.1:7682 /home/tmuxrelay/link/primary.sock --websocket
-Restart=on-failure
+ExecStart=/usr/local/bin/tmux-link-center 127.0.0.1:7682 /home/tmuxrelay/link/primary.sock --websocket --pairing-dir=/var/lib/tmux-link/paired
+Restart=always
+RestartSec=2
 NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/tmux-link/paired
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+MemoryMax=384M
+TasksMax=1024
+LimitNOFILE=65536
+
 [Install]
 WantedBy=multi-user.target

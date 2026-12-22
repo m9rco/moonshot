@@ -1103,7 +1103,16 @@ private final class RedlanderHostSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private let store: AppStore
     private let initialPath: String
+    /// Only files inside the previewed HTML file's own directory tree may be
+    /// served, so a page's JavaScript cannot read unrelated host files.
+    private let allowedRoot: String
     private let initialHTMLData: Data
+
+    /// Keeps the preview offline: scripts and styles may run inline, but every
+    /// fetch, image, frame or form must stay on the sandboxed host scheme.
+    static let contentSecurityPolicy =
+        "default-src redlander-host: data: blob: 'unsafe-inline' 'unsafe-eval'; "
+        + "connect-src redlander-host:; form-action 'none'; base-uri 'none'"
     private let lock = NSLock()
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private let assetCache = NSCache<NSString, CachedAsset>()
@@ -1120,6 +1129,7 @@ private final class RedlanderHostSchemeHandler: NSObject, WKURLSchemeHandler {
     init(store: AppStore, initialPath: String, htmlContent: String) {
         self.store = store
         self.initialPath = Self.normalizePath(initialPath)
+        self.allowedRoot = Self.directoryPrefix(of: Self.normalizePath(initialPath))
         self.initialHTMLData = Data(htmlContent.utf8)
         self.assetCache.totalCostLimit = 48 * 1024 * 1024
         super.init()
@@ -1148,6 +1158,35 @@ private final class RedlanderHostSchemeHandler: NSObject, WKURLSchemeHandler {
         p.replacingOccurrences(of: "\\", with: "/")
     }
 
+    static func directoryPrefix(of path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return "/" }
+        return String(path[...slash])
+    }
+
+    /// True when `path` stays inside `root` without any `..` escape.
+    static func isContained(_ path: String, in root: String) -> Bool {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.contains(where: { $0 == ".." }) else { return false }
+        return path.hasPrefix(root) && path.count > root.count
+    }
+
+    private func respond(_ task: WKURLSchemeTask, url: URL, status: Int, mime: String, data: Data) {
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: status,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": mime,
+                "Content-Length": "\(data.count)",
+                "Content-Security-Policy": Self.contentSecurityPolicy,
+                "X-Content-Type-Options": "nosniff",
+            ]
+        )!
+        task.didReceive(response)
+        task.didReceive(data)
+        task.didFinish()
+    }
+
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let url = urlSchemeTask.request.url else {
             urlSchemeTask.didFailWithError(URLError(.badURL))
@@ -1158,34 +1197,17 @@ private final class RedlanderHostSchemeHandler: NSObject, WKURLSchemeHandler {
 
         // Serve initial HTML immediately at 0ms without an extra round-trip.
         if Self.normalizePath(hostPath) == initialPath {
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": "text/html; charset=utf-8",
-                    "Content-Length": "\(initialHTMLData.count)",
-                ]
-            )!
-            urlSchemeTask.didReceive(response)
-            urlSchemeTask.didReceive(initialHTMLData)
-            urlSchemeTask.didFinish()
+            respond(urlSchemeTask, url: url, status: 200, mime: "text/html; charset=utf-8", data: initialHTMLData)
+            return
+        }
+
+        guard Self.isContained(Self.normalizePath(hostPath), in: allowedRoot) else {
+            respond(urlSchemeTask, url: url, status: 403, mime: "text/plain; charset=utf-8", data: Data("Forbidden".utf8))
             return
         }
 
         if let cached = assetCache.object(forKey: hostPath as NSString) {
-            let response = HTTPURLResponse(
-                url: url,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": cached.mime,
-                    "Content-Length": "\(cached.data.count)",
-                ]
-            )!
-            urlSchemeTask.didReceive(response)
-            urlSchemeTask.didReceive(cached.data)
-            urlSchemeTask.didFinish()
+            respond(urlSchemeTask, url: url, status: 200, mime: cached.mime, data: cached.data)
             return
         }
 
@@ -1214,18 +1236,7 @@ private final class RedlanderHostSchemeHandler: NSObject, WKURLSchemeHandler {
 
                 await MainActor.run {
                     guard self.takeTaskIfActive(key) else { return }
-                    let response = HTTPURLResponse(
-                        url: url,
-                        statusCode: 200,
-                        httpVersion: "HTTP/1.1",
-                        headerFields: [
-                            "Content-Type": mime,
-                            "Content-Length": "\(data.count)",
-                        ]
-                    )!
-                    urlSchemeTask.didReceive(response)
-                    urlSchemeTask.didReceive(data)
-                    urlSchemeTask.didFinish()
+                    self.respond(urlSchemeTask, url: url, status: 200, mime: mime, data: data)
                 }
             } catch {
                 await MainActor.run {
@@ -1276,6 +1287,9 @@ private struct RemoteHTMLPreviewView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: RedlanderHostSchemeHandler.scheme)
         config.allowsInlineMediaPlayback = true
+        // No cookies, storage or cache survive the preview.
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.backgroundColor = .systemBackground
@@ -1307,10 +1321,25 @@ private struct RemoteHTMLPreviewView: UIViewRepresentable {
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
         ) {
-            guard navigationAction.navigationType == .linkActivated,
-                  let url = navigationAction.request.url
-            else {
-                decisionHandler(.allow)
+            guard let url = navigationAction.request.url else {
+                decisionHandler(.cancel)
+                return
+            }
+            let scheme = url.scheme?.lowercased() ?? ""
+            guard navigationAction.navigationType == .linkActivated else {
+                // Scripted or automatic navigations may never leave the sandbox.
+                let local = [RedlanderHostSchemeHandler.scheme, "about", "data", "blob"].contains(scheme)
+                decisionHandler(local ? .allow : .cancel)
+                return
+            }
+            if scheme == "http" || scheme == "https" {
+                // Web links open in the system browser, never inside the sandbox.
+                decisionHandler(.cancel)
+                UIApplication.shared.open(url)
+                return
+            }
+            if scheme != RedlanderHostSchemeHandler.scheme {
+                decisionHandler(.cancel)
                 return
             }
             if url.scheme == RedlanderHostSchemeHandler.scheme {

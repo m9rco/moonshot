@@ -2071,16 +2071,64 @@ fn is_blocked_secret_path(path: &std::path::Path) -> bool {
             | "identity.key"
             | "device-key.pem"
             | "ca.key"
+            | "host_ed25519"
+            | ".env"
+            | ".netrc"
+            | ".git-credentials"
+            | ".npmrc"
+            | ".pypirc"
+            | "auth.json"
+            | "credentials"
+            | "credentials.json"
+            | "cookies"
+            | "login data"
     ) {
         return true;
     }
-    if lower.contains("/.ssh/") && (name.starts_with("id_") && !name.ends_with(".pub")) {
+    // `.env.local`, `.env.production`, ... but not shareable templates.
+    if name.starts_with(".env.")
+        && !matches!(name.as_str(), ".env.example" | ".env.sample" | ".env.template")
+    {
         return true;
     }
-    if lower.contains("/.config/redlander/") && (name.ends_with(".key") || name.ends_with(".pem")) {
+    if name.ends_with(".key") || name.ends_with(".p12") || name.ends_with(".pfx") || name.ends_with(".keychain-db") {
         return true;
     }
-    false
+    if lower.contains("/.ssh/") && !name.ends_with(".pub") && name != "known_hosts" && name != "config" {
+        return true;
+    }
+    // Agent state: tunnel tokens, paired hosts, mTLS material, authorised
+    // phones. Only phone uploads and thumbnails may be read back.
+    for dir in ["/.config/redlander/", "/.config/tmux-link/"] {
+        if lower.contains(dir) && !lower.contains("/uploads/") && !lower.contains("/thumb-cache/") {
+            return true;
+        }
+    }
+    const SECRET_DIRS: [&str; 7] = [
+        "/.aws/",
+        "/.gnupg/",
+        "/.kube/",
+        "/.docker/",
+        "/.config/gh/",
+        "/library/keychains/",
+        "/.password-store/",
+    ];
+    SECRET_DIRS.iter().any(|d| lower.contains(d))
+}
+
+/// A commit selector from the phone must be a plain object id, never an option
+/// such as `--output=<file>` that `git show` would honour.
+fn is_safe_commit_id(commit: &str) -> bool {
+    (4..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A repository-relative path must stay inside the repository.
+fn is_safe_repo_relative(rel: &str) -> bool {
+    let p = std::path::Path::new(rel);
+    !rel.starts_with('-')
+        && !p.is_absolute()
+        && !rel.contains(':')
+        && p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
 
 fn guess_mime_type(path: &std::path::Path) -> &'static str {
@@ -2610,7 +2658,9 @@ pub fn run_git_diff(params: GitDiffParams) -> Result<GitDiffResult> {
     let raw_bytes: Vec<u8> = if let Some(ref commit) = params.commit
         && !commit.trim().is_empty()
     {
-        let out = run_git_cmd(&root, &["show", "--stat", "--patch", commit.trim()])?;
+        let commit = commit.trim();
+        anyhow::ensure!(is_safe_commit_id(commit), "invalid commit id");
+        let out = run_git_cmd(&root, &["show", "--stat", "--patch", commit, "--"])?;
         anyhow::ensure!(
             out.status.success(),
             "git show failed: {}",
@@ -2621,6 +2671,7 @@ pub fn run_git_diff(params: GitDiffParams) -> Result<GitDiffResult> {
         && !rel_path.trim().is_empty()
     {
         let rel = rel_path.trim();
+        anyhow::ensure!(is_safe_repo_relative(rel), "path must stay inside the repository");
         let mut args = vec!["diff"];
         if params.staged {
             args.push("--cached");
@@ -2714,6 +2765,34 @@ mod tests {
         assert!(!is_blocked_secret_path(std::path::Path::new(
             "/Users/marco/lab/redlander/install.ps1"
         )));
+        for secret in [
+            "/Users/marco/.config/redlander/host_ed25519",
+            "/Users/marco/.config/redlander/paired/host.json",
+            "/Users/marco/.config/redlander/authorized_phones.json",
+            "/Users/marco/.aws/credentials",
+            "/Users/marco/.codex/auth.json",
+            "/Users/marco/app/.env",
+            "/Users/marco/app/.env.production",
+            "C:/Users/demo/.ssh/config_backup",
+        ] {
+            assert!(is_blocked_secret_path(std::path::Path::new(secret)), "{secret}");
+        }
+        for ok in [
+            "/Users/marco/.config/redlander/uploads/photo.jpg",
+            "/Users/marco/app/.env.example",
+            "/Users/marco/.ssh/id_ed25519.pub",
+            "/Users/marco/app/src/main.rs",
+        ] {
+            assert!(!is_blocked_secret_path(std::path::Path::new(ok)), "{ok}");
+        }
+        assert!(is_safe_commit_id("a5690ac"));
+        assert!(!is_safe_commit_id("--output=/tmp/x"));
+        assert!(!is_safe_commit_id("HEAD~1"));
+        assert!(is_safe_repo_relative("src/main.rs"));
+        assert!(!is_safe_repo_relative("../secret"));
+        assert!(!is_safe_repo_relative("/etc/passwd"));
+        assert!(!is_safe_repo_relative("C:/Windows/win.ini"));
+        assert!(!is_safe_repo_relative("--output=x"));
     }
 
     #[test]

@@ -2274,10 +2274,8 @@ pub fn spawn_run(
         {
             cmd.args(["-m", m]);
         }
-        if let Some(eff) = effort
-            && !eff.trim().is_empty()
-        {
-            cmd.args(["-c", &format!("model_reasoning_effort=\"{}\"", eff.trim())]);
+        if let Some(eff) = effort.and_then(safe_reasoning_effort) {
+            cmd.args(["-c", &format!("model_reasoning_effort=\"{eff}\"")]);
         }
         for img in image_paths {
             cmd.arg("-i").arg(img);
@@ -2296,10 +2294,8 @@ pub fn spawn_run(
         {
             cmd.args(["-m", m]);
         }
-        if let Some(eff) = effort
-            && !eff.trim().is_empty()
-        {
-            cmd.args(["-c", &format!("model_reasoning_effort=\"{}\"", eff.trim())]);
+        if let Some(eff) = effort.and_then(safe_reasoning_effort) {
+            cmd.args(["-c", &format!("model_reasoning_effort=\"{eff}\"")]);
         }
         for img in image_paths {
             cmd.arg("-i").arg(img);
@@ -2881,5 +2877,25 @@ mod tests {
         assert!(!qp.can_send_now);
         assert!(qp.prompt.contains("follow up fix"));
         assert!(qp.prompt.contains("1 image(s)"));
+    }
+}
+
+/// The effort value is spliced into a `-c key="value"` TOML override, so only
+/// plain words are accepted; anything else could inject other config keys.
+fn safe_reasoning_effort(raw: &str) -> Option<&str> {
+    let eff = raw.trim();
+    (!eff.is_empty() && eff.len() <= 16 && eff.bytes().all(|b| b.is_ascii_alphabetic())).then_some(eff)
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::safe_reasoning_effort;
+
+    #[test]
+    fn effort_rejects_toml_injection() {
+        assert_eq!(safe_reasoning_effort(" high "), Some("high"));
+        assert_eq!(safe_reasoning_effort("xhigh"), Some("xhigh"));
+        assert_eq!(safe_reasoning_effort("high\"\nsandbox_mode=\"danger-full-access"), None);
+        assert_eq!(safe_reasoning_effort(""), None);
     }
 }

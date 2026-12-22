@@ -2502,7 +2502,7 @@ pub async fn create_conversation(
             command.current_dir(path);
         }
         let mut child = command
-            .arg(prompt)
+            .arg(cli_safe_positional(prompt).as_ref())
             .env("PATH", augmented_path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -2620,7 +2620,7 @@ pub async fn send_message(
         .env("ANTIGRAVITY_CSRF_TOKEN", &bridge.csrf_token)
         .arg("send-message")
         .arg(session_id)
-        .arg(prompt);
+        .arg(cli_safe_positional(prompt).as_ref());
 
     let out = cmd.output().await.context("failed to execute agentapi")?;
     if !out.status.success() {
@@ -2756,5 +2756,15 @@ mod tests {
 
         let pure_search = vec![("search_web".to_owned(), json!({"query": "rust"}))];
         assert_eq!(agv_stall_threshold_ms(&pure_search), 25_000);
+    }
+}
+
+/// A prompt that starts with `-` would be parsed as CLI flags; a leading space
+/// keeps it positional without changing its meaning for the model.
+fn cli_safe_positional(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.starts_with('-') {
+        std::borrow::Cow::Owned(format!(" {text}"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
 }

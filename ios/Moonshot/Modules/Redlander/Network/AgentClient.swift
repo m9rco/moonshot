@@ -319,6 +319,11 @@ actor AgentClient {
                 switch result {
                 case let .won(winner):
                     group.cancelAll()
+                    // Close any other attempt that finished its handshake before
+                    // seeing cancellation, so no orphaned socket stays open.
+                    while let straggler = await group.next() {
+                        if case let .won(extra) = straggler { extra.stream.close() }
+                    }
                     return .success(winner)
                 case let .failed(isCenter, error):
                     if isCenter {
@@ -581,14 +586,23 @@ actor AgentClient {
         let plaintext = try JSONSerialization.data(withJSONObject: envelope)
         let ciphertext = try cipher.seal(plaintext)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            pendingTimeouts[id] = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSeconds) * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                await self?.failPending(id: id, error: TransportStreamError.timedOut)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                pending[id] = continuation
+                pendingTimeouts[id] = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(max(1.0, timeoutSeconds) * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    await self?.failPending(id: id, error: TransportStreamError.timedOut)
+                }
+                writeCont.yield((id, ciphertext))
             }
-            writeCont.yield((id, ciphertext))
+        } onCancel: { [weak self] in
+            // A dismissed view must not keep waiting for (and decoding) the reply.
+            Task { await self?.failPending(id: id, error: CancellationError()) }
         }
     }
 
