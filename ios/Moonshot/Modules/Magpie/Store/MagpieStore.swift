@@ -273,10 +273,36 @@ final class MagpieStore: ObservableObject {
                 persistProfiles()
             }
             await syncScheduledResetReminders()
+            refreshLiveQuotasIfStale(profile: profile, key: key, keptCount: quotas.count)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+
+    /// `kept=1` only returns what the gateway still holds in memory. After a
+    /// gateway restart that cache is empty (remote/SG cards included), so pull a
+    /// live read in the background whenever the kept view shrank or is old.
+    private var lastLiveQuotaFetch: [UUID: Date] = [:]
+    private var liveQuotaTask: Task<Void, Never>?
+
+    private func refreshLiveQuotasIfStale(profile: MagpieGatewayProfile, key: String, keptCount: Int) {
+        let last = lastLiveQuotaFetch[profile.id]
+        let stale = last.map { Date().timeIntervalSince($0) > 10 * 60 } ?? true
+        let shrank = keptCount < maxKnownQuotaCount[profile.id, default: 0]
+        guard (stale || shrank), liveQuotaTask == nil else { return }
+        liveQuotaTask = Task { [weak self] in
+            defer { self?.liveQuotaTask = nil }
+            guard let self else { return }
+            guard let live = try? await self.client.refreshQuotas(profile: profile, apiKey: key) else { return }
+            guard self.activeProfileID == profile.id else { return }
+            self.lastLiveQuotaFetch[profile.id] = Date()
+            self.maxKnownQuotaCount[profile.id] = max(self.maxKnownQuotaCount[profile.id, default: 0], live.count)
+            if !live.isEmpty { self.snapshot.quotas = live }
+        }
+        maxKnownQuotaCount[profile.id] = max(maxKnownQuotaCount[profile.id, default: 0], keptCount)
+    }
+
+    private var maxKnownQuotaCount: [UUID: Int] = [:]
 
     func changePeriod(_ newPeriod: MagpieUsagePeriod) async {
         guard period != newPeriod else { return }
