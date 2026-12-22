@@ -146,8 +146,8 @@ final class TerminalKeyboardBar: UIView {
       button.tintColor = key == .escape ? .systemOrange : .label
       button.accessibilityIdentifier = "terminal.keyboard." + key.title
       switch key {
-      case .interrupt: button.accessibilityLabel = "Control C"
-      case .prefix: button.accessibilityLabel = "Control B"
+      case .interrupt: button.accessibilityLabel = "中断（Ctrl-C）"
+      case .prefix: button.accessibilityLabel = "tmux 前缀键（Ctrl-B）"
       case .left: button.accessibilityLabel = "方向左"
       case .up: button.accessibilityLabel = "方向上"
       case .down: button.accessibilityLabel = "方向下"

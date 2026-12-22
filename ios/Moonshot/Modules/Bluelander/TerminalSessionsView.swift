@@ -82,7 +82,7 @@ final class SessionListModel: ObservableObject {
     } catch {
       if request == revision, !Task.isCancelled {
         clearActivity()
-        failure = error.localizedDescription
+        failure = BluelanderError.userMessage(error)
         syncMilliseconds = nil
       }
       return nil
@@ -163,12 +163,12 @@ struct TerminalSessionsView: View {
   @Environment(\.sessionListAvailable) private var workspaceAvailable
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var typeSize
+  @EnvironmentObject private var router: MoonshotRouter
   let client: ClientProfile
   @StateObject private var directory = SessionListModel()
   @State private var query = ""
   @State private var onScreen = false
   @State private var creatingSession = false
-  @State private var createdSession: RemoteSession?
 
   private var observing: Bool {
     onScreen && workspaceAvailable
@@ -230,7 +230,7 @@ struct TerminalSessionsView: View {
           Button { creatingSession = true } label: {
             Image(systemName: "plus")
           }
-          .accessibilityLabel("新建会话")
+          .accessibilityLabel("新建 tmux 会话")
           .accessibilityIdentifier("sessions.create")
           Button { Task { await refresh() } } label: {
             Image(systemName: "arrow.clockwise")
@@ -242,18 +242,8 @@ struct TerminalSessionsView: View {
           directory.insert(created)
           query = ""
           if openNow {
-            createdSession = created
+            router.terminalRoutes.append(.session(client, created))
           }
-        }
-      }
-      .navigationDestination(
-        isPresented: Binding(
-          get: { createdSession != nil },
-          set: { if !$0 { createdSession = nil } }
-        )
-      ) {
-        if let created = createdSession {
-          TerminalView(client: client, session: created)
         }
       }
       .onAppear { onScreen = true }
@@ -272,7 +262,7 @@ struct TerminalSessionsView: View {
           await refresh(quietly: true)
         }
       }
-      .onReceive(NotificationCenter.default.publisher(for: .tmuxLinkNetworkPathChanged)) { note in
+      .onReceive(NotificationCenter.default.publisher(for: .bluelanderNetworkPathChanged)) { note in
         guard observing, directory.failure != nil,
               (note.userInfo?["satisfied"] as? Bool) == true else { return }
         Task { await refresh(quietly: true) }
@@ -310,9 +300,7 @@ struct TerminalSessionsView: View {
       }
       .disabled(directory.loading)
       if directory.sessions.isEmpty {
-        NavigationLink {
-          TerminalView(client: client, session: nil)
-        } label: {
+        NavigationLink(value: TerminalRoute.session(client, nil)) {
           Text("打开兼容终端").font(.subheadline)
         }
       }
@@ -321,9 +309,7 @@ struct TerminalSessionsView: View {
 
   private func sessionLink(_ session: RemoteSession) -> some View {
     let activity = observing ? directory.indicators[session.id] : nil
-    return NavigationLink {
-      TerminalView(client: client, session: session)
-    } label: {
+    return NavigationLink(value: TerminalRoute.session(client, session)) {
       Label {
         VStack(alignment: .leading, spacing: 2) {
           let name = Text(session.name).font(.subheadline.monospaced().weight(.medium))
@@ -349,9 +335,15 @@ struct TerminalSessionsView: View {
     }
     .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
     .contextMenu {
-      Button("复制会话名称") { UIPasteboard.general.string = session.name }
+      Button("复制会话名称") {
+        UIPasteboard.general.string = session.name
+        Haptics.notify(.success)
+      }
       if let path = session.directory, !path.isEmpty {
-        Button("复制工作目录") { UIPasteboard.general.string = path }
+        Button("复制工作目录") {
+          UIPasteboard.general.string = path
+          Haptics.notify(.success)
+        }
       }
     }
   }
@@ -442,7 +434,7 @@ private struct BluelanderNewSessionSheet: View {
         }
       }
       .listSectionSpacing(12)
-      .navigationTitle("新建会话")
+      .navigationTitle("新建 tmux 会话")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -491,7 +483,7 @@ private struct BluelanderNewSessionSheet: View {
     } catch is CancellationError {
       return
     } catch {
-      errorMessage = error.localizedDescription
+      errorMessage = BluelanderError.userMessage(error)
     }
   }
 }

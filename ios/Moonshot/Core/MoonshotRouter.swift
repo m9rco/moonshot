@@ -14,12 +14,37 @@ enum DrawerRoute: Equatable {
   case sessions(host: UUID, owner: UUID)
 }
 
+/// Value-based entries of the 终端 tab's stack, so the Workbench, links and other modules can
+/// reopen a specific tmux session instead of only the host's list.
+enum TerminalRoute: Hashable {
+  /// The tmux session list of a terminal host.
+  case client(ClientProfile)
+  /// A full-screen terminal. A nil session opens the compatibility shell.
+  case session(ClientProfile, RemoteSession?)
+
+  var client: ClientProfile {
+    switch self {
+    case .client(let client), .session(let client, _): return client
+    }
+  }
+
+  static func stack(_ client: ClientProfile, session: RemoteSession? = nil) -> [TerminalRoute] {
+    guard let session else { return [.client(client)] }
+    var row = session
+    row.activitySample = nil
+    return [.client(client), .session(client, row)]
+  }
+}
+
 /// A single owner for each tab's stack. Switching tabs alone preserves the other stacks.
 @MainActor
 final class MoonshotRouter: ObservableObject {
   @Published var selectedTab: MoonshotTab = .hub
   @Published var aiPath = NavigationPath()
-  @Published var terminalPath: [ClientProfile] = []
+  @Published var terminalRoutes: [TerminalRoute] = []
+  /// A directory an AI session asked to open in a terminal; the shell lets the user pick a host.
+  @Published var terminalDirectoryRequest: String?
+  @Published var terminalLaunching = false
   @Published var showPairSheet = false
   @Published var showRadar = false
   @Published var bannerMessage: String?
@@ -50,9 +75,20 @@ final class MoonshotRouter: ObservableObject {
     selectedTab = .redlander
   }
 
-  func open(_ client: ClientProfile) {
-    terminalPath = [client]
+  func open(_ client: ClientProfile, session: RemoteSession? = nil) {
+    terminalRoutes = TerminalRoute.stack(client, session: session)
     selectedTab = .bluelander
+  }
+
+  /// The terminal hosts whose session lists are on the 终端 stack.
+  var terminalPath: [ClientProfile] {
+    terminalRoutes.compactMap { if case .client(let client) = $0 { return client } else { return nil } }
+  }
+
+  /// A full-screen terminal is the visible page.
+  var terminalInForeground: Bool {
+    guard selectedTab == .bluelander, case .session? = terminalRoutes.last else { return false }
+    return true
   }
 
   func addHost() {

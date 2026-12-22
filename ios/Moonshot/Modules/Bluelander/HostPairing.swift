@@ -43,7 +43,7 @@ struct HostPairing: Identifiable {
   func approve() async throws -> ClientProfile {
     let key = try Identity.publicLine()
     guard let identity = try RelayIdentity.resolve(client) else {
-      throw RelayError("请先给这台 iPhone 登记中心的设备证书，再确认配对")
+      throw RelayError("请先为这台 iPhone 登记中继的设备证书，再确认配对")
     }
     let request = try JSONSerialization.data(withJSONObject: [
       "action": "approve", "code": code, "pin": client.pin, "phone_key": key,
@@ -91,14 +91,14 @@ struct HostPairingReview: View {
   var body: some View {
     NavigationStack {
       Form {
-        Section("接入这台机器") {
+        Section("接入这台终端主机") {
           LabeledContent("名称", value: pairing.client.name)
           LabeledContent("账号", value: pairing.client.user)
-          LabeledContent("中心", value: pairing.client.relayHost)
+          LabeledContent("中继", value: pairing.client.relayHost)
         }
-        Section("核对机器上显示的 SSH 指纹") {
+        Section("核对终端主机上显示的 SSH 指纹") {
           Text(pairing.client.pin).font(.footnote.monospaced()).textSelection(.enabled)
-          Text("确认后，这台机器将允许当前 iPhone 访问你的 tmux 会话。")
+          Text("确认后，这台终端主机将允许当前 iPhone 访问你的 tmux 会话。")
         }
         Section {
           Button {
@@ -107,9 +107,13 @@ struct HostPairingReview: View {
             Task {
               do {
                 let client = try await pairing.approve()
+                Haptics.notify(.success)
                 save(client)
                 dismiss()
-              } catch { self.error = error.localizedDescription }
+              } catch {
+                Haptics.notify(.error)
+                self.error = BluelanderError.userMessage(error)
+              }
               working = false
             }
           } label: {
@@ -123,7 +127,7 @@ struct HostPairingReview: View {
           if let error { Text(error).foregroundStyle(.orange).textSelection(.enabled) }
         }
       }
-      .navigationTitle("配对内网机器")
+      .navigationTitle("配对终端主机")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -131,6 +135,6 @@ struct HostPairingReview: View {
         }
       }
       .interactiveDismissDisabled(working)
-    }.preferredColorScheme(.dark)
+    }
   }
 }

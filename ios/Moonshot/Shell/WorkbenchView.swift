@@ -11,6 +11,8 @@ struct WorkbenchView: View {
   let links: ClientImportLinks
   @AppStorage("moonshot.pins.v1") private var pins = ""
   @State private var sheet: Panel?
+  /// tmux session counts read on pull-to-refresh; -1 means the host could not be reached.
+  @State private var terminalCounts: [UUID: Int] = [:]
 
   private enum Panel: String, Identifiable {
     case identity, compose, git, files
@@ -24,7 +26,13 @@ struct WorkbenchView: View {
   }
 
   var body: some View {
-    let board = Workbench(hosts: catalog.hosts, clients: profiles.clients, pins: pins)
+    let board = Workbench(hosts: catalog.hosts, clients: profiles.clients, pins: pins,
+                          recents: profiles.recents.mapValues(\.connectedAt))
+    let bannerTerminal: UUID? = if connected == nil, case .terminal(let client)? = board.targets.first {
+      client.id
+    } else {
+      nil
+    }
     NavigationStack {
       List {
         if let host = connected {
@@ -34,6 +42,8 @@ struct WorkbenchView: View {
         } else {
           onboarding
         }
+
+        recentTerminalSessions(excluding: bannerTerminal)
 
         if !catalog.hosts.isEmpty {
           Section {
@@ -230,6 +240,7 @@ struct WorkbenchView: View {
       }
       .refreshable {
         if connected != nil { await store.refreshSessions() }
+        await refreshTerminals(board)
         if magpie.isConfigured {
           await magpie.refreshAll(silent: true)
           await radar.refreshAll(using: magpie, silent: true)
@@ -285,7 +296,7 @@ struct WorkbenchView: View {
             Text("AI 主机").font(.subheadline.weight(.medium))
             Text("在电脑上运行 redlander-agent pair --center <域名>，或用 redlander-agent serve-lan 在局域网配对。")
             Text("终端主机").font(.subheadline.weight(.medium))
-            Text("使用终端主机生成的 tmuxlink:// 配对链接。已有客户端配置也可在「终端」中导入。")
+            Text("使用终端主机生成的 tmuxlink:// 配对链接。已有终端主机配置也可在「终端」中导入。")
             Text("将完整链接复制到手机，在上方粘贴。核对电脑上显示的指纹后再确认。")
           }
           .font(.subheadline)
@@ -325,7 +336,23 @@ struct WorkbenchView: View {
       .accessibilityHidden(true)
   }
 
+  @ViewBuilder
   private func resume(_ target: WorkbenchTarget) -> some View {
+    if case .terminal(let client) = target {
+      let recent = profiles.recents[client.id]
+      MoonBanner(title: client.name,
+                 detail: terminalDetail(client),
+                 label: recent?.session == nil ? "打开终端" : "继续终端会话",
+                 icon: MoonshotTab.bluelander.iconName) {
+        router.open(client, session: recent?.session)
+      }
+      .bannerRow()
+    } else {
+      aiResume(target)
+    }
+  }
+
+  private func aiResume(_ target: WorkbenchTarget) -> some View {
     let item = catalog.hosts.first { $0.id == store.activeHost?.id }.map(WorkbenchTarget.ai) ?? target
     let detail: String
     switch store.connectionState {
@@ -388,7 +415,7 @@ struct WorkbenchView: View {
           moduleIcon(target.tab)
           VStack(alignment: .leading, spacing: 3) {
             Text(target.name).font(.subheadline.weight(.medium))
-            Text(target.detail).font(.footnote).foregroundStyle(.secondary)
+            Text(detail(target)).font(.footnote).foregroundStyle(.secondary)
           }
           .privacySensitive()
           Spacer(minLength: 0)
@@ -414,6 +441,68 @@ struct WorkbenchView: View {
 
   private func paste() {
     router.routePastedText(UIPasteboard.general.string ?? "", redlander: catalog, bluelanderLinks: links, magpie: magpie)
+  }
+
+  private func detail(_ target: WorkbenchTarget) -> String {
+    if case .terminal(let client) = target { return terminalDetail(client) }
+    return target.detail
+  }
+
+  private func terminalDetail(_ client: ClientProfile) -> String {
+    let base = Workbench.terminalDetail(client, recent: profiles.recents[client.id],
+                                        live: profiles.live.contains(client.id))
+    guard let count = terminalCounts[client.id] else { return base }
+    return count < 0 ? base + " · 暂时无法连接" : base + " · \(count) 个 tmux 会话"
+  }
+
+  @ViewBuilder
+  private func recentTerminalSessions(excluding bannerClient: UUID?) -> some View {
+    let rows = profiles.recentSessions(limit: 3).filter { $0.client.id != bannerClient }
+    if !rows.isEmpty {
+      Section("最近终端会话") {
+        ForEach(rows, id: \.client.id) { row in
+          Button { router.open(row.client, session: row.session) } label: {
+            HStack(spacing: 12) {
+              Image(systemName: "rectangle.split.2x1")
+                .foregroundStyle(MoonshotTab.bluelander.accentColor)
+                .frame(width: 26, height: 26)
+              VStack(alignment: .leading, spacing: 5) {
+                Text(row.session.name).font(.subheadline.monospaced().weight(.medium)).lineLimit(1)
+                Text(recentLine(row.client, recent: row.recent, session: row.session))
+                  .font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+              }
+              Spacer(minLength: 0)
+              Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
+            .privacySensitive()
+          }
+          .buttonStyle(.plain)
+          .accessibilityIdentifier("workbench.terminal.recent")
+        }
+      }
+    }
+  }
+
+  private func recentLine(_ client: ClientProfile, recent: TerminalRecent, session: RemoteSession) -> String {
+    let status = Workbench.terminalStatus(live: profiles.live.contains(client.id), recent: recent)
+    return [client.name, status, session.directory ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+  }
+
+  /// Pull-to-refresh: read the tmux session list of the two most recent terminal hosts.
+  /// Only on an explicit pull, to avoid competing with live terminals for host tunnels.
+  private func refreshTerminals(_ board: Workbench) async {
+    let clients = board.targets.compactMap { target -> ClientProfile? in
+      if case .terminal(let client) = target { return client }
+      return nil
+    }.prefix(2)
+    for client in clients {
+      let count = try? await Workbench.withTimeout(seconds: 8) {
+        try await SessionDirectory.fetch(client).count
+      }
+      terminalCounts[client.id] = count ?? -1
+    }
   }
 
   private func open(_ target: WorkbenchTarget) {

@@ -1,10 +1,11 @@
 // A remote program prints URLs as plain xterm cells, not HTML anchors. Detect
 // them in the displayed buffer (including soft-wrapped rows) so a tap can open
-// the link without sending anything to the PTY. Only http/https leave the app.
+// the link without sending anything to the PTY. Only http/https and Moonshot's
+// own pairing/config schemes leave the terminal; native code re-validates them.
 
 // Exclude whitespace, quotes, angle brackets and CJK punctuation that commonly
 // wraps a URL in terminal output. Parentheses are legal (Wikipedia links).
-const terminalURLPattern = /https?:\/\/[^\s<>"'`\\^{}|，。；：！？、（）【】「」《》]+/gi;
+const terminalURLPattern = /(?:https?|moonshot|redlander|tmuxlink):\/\/[^\s<>"'`\\^{}|，。；：！？、（）【】「」《》]+/gi;
 const terminalURLClosers = {
   ')': '(', ']': '[', '}': '{', '»': '«',
   '）': '（', '】': '【', '」': '「', '》': '《'
@@ -13,10 +14,11 @@ const terminalURLClosers = {
 function sanitizeTerminalURL(raw) {
   if (typeof raw !== 'string' || !raw.length || raw.length > 2048) return null;
   const text = raw.trim();
-  if (!/^https?:\/\//i.test(text)) return null;
+  if (!/^(?:https?|moonshot|redlander|tmuxlink):\/\//i.test(text)) return null;
   try {
     const parsed = new URL(text);
-    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) return null;
+    const allowed = ['http:', 'https:', 'moonshot:', 'redlander:', 'tmuxlink:'];
+    if (!allowed.includes(parsed.protocol.toLowerCase()) || !parsed.hostname) return null;
   } catch { return null; }
   return text;
 }

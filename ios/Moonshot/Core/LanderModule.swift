@@ -162,7 +162,7 @@ enum LanderRegistry {
       name: "Bluelander",
       colorTag: "Ocean · #0EA5E9",
       subtitle: "Encrypted tmux Terminal",
-      summary: "原 Tmux Link 湛蓝焕新版：mTLS + SSH 指纹固定远程终端，支持新建会话、分组快捷栏与 Wi-Fi/4G 无缝自动重连。",
+      summary: "mTLS + SSH 指纹固定的远程终端，支持新建 tmux 会话、分组快捷栏与 Wi-Fi/4G 无缝自动重连。",
       iconName: "terminal.fill",
       palette: .bluelander,
       tab: .bluelander,

@@ -32,6 +32,7 @@ struct WorkspaceSessionSection<Rows: View>: View {
     private let rows: () -> Rows
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var actions: WorkspaceActions
+    @EnvironmentObject private var router: MoonshotRouter
     private let hostID: UUID
     @Environment(\.drawerWorkspaceFrames) private var workspaceFrames
     @State private var targeted = false
@@ -65,8 +66,25 @@ struct WorkspaceSessionSection<Rows: View>: View {
                         .accessibilityIdentifier("workspace.archive")
                     }
                 }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    if !group.id.isEmpty {
+                        openInTerminalButton.tint(MoonshotTab.bluelander.accentColor)
+                    }
+                }
+                .contextMenu {
+                    if !group.id.isEmpty && location == .list { openInTerminalButton }
+                }
             if expanded { rows() }
         }
+    }
+
+    private var openInTerminalButton: some View {
+        Button {
+            TerminalLauncher.request(directory: group.id, clients: MoonshotAppDelegate.profiles.clients, router: router)
+        } label: {
+            Label("在终端中打开此目录", systemImage: "terminal")
+        }
+        .accessibilityIdentifier("workspace.openInTerminal")
     }
 
     private var enabled: Bool {

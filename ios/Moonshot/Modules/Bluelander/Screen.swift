@@ -226,7 +226,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   private var previouslyConnected = false
   private var connectedAt: Date?
   private var displayPump: TerminalDisplayPump?
-  private let displayEncoder = DispatchQueue(label: "dev.tmuxlink.terminal-display", qos: .userInitiated)
+  private let displayEncoder = DispatchQueue(label: "moonshot.bluelander.terminal-display", qos: .userInitiated)
   private var displayDeadline: Timer?
   private var displayStartedAt = Date()
   private let selectionFeedback = UISelectionFeedbackGenerator()
@@ -238,6 +238,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   private weak var uploadFlow: SessionUploadFlow?
   private weak var uploadController: UIViewController?
   private let leave: (() -> Void)?
+  private let openAI: (() -> Void)?
   private weak var edgeBackSwipe: UISwipeGestureRecognizer?
   private weak var contentBackSwipe: UISwipeGestureRecognizer?
   private lazy var editMenu = UIEditMenuInteraction(delegate: self)
@@ -250,7 +251,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   private var scrollOrigin = CGPoint.zero
   private var lastScrollDistance: CGFloat = 0
   private var firstScrollStep = true
-  private let input = DispatchQueue(label: "dev.tmuxlink.terminal-input")
+  private let input = DispatchQueue(label: "moonshot.bluelander.terminal-input")
   private var pendingBytes = 0
   private var ready = false
   private var web: TerminalWebView!
@@ -262,9 +263,11 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   private var sentDimensions: (UInt16, UInt16)?
   init(
     client: ClientProfile, session: RemoteSession?,
-    navigationStatus: TerminalNavigationStatus? = nil, leave: (() -> Void)? = nil
+    navigationStatus: TerminalNavigationStatus? = nil, leave: (() -> Void)? = nil,
+    openAI: (() -> Void)? = nil
   ) {
     self.leave = leave
+    self.openAI = openAI
     self.client = client
     self.session = session
     self.navigationStatus = navigationStatus
@@ -340,7 +343,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
       stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
     ])
-    shortcuts = ShortcutDrawer(in: viewport, accent: accent, leave: leave,
+    shortcuts = ShortcutDrawer(in: viewport, accent: accent, leave: leave, openAI: openAI,
                                reconnect: { [weak self] in self?.manualReconnect() },
                                upload: { [weak self] in self?.chooseUpload() }) { [weak self] key in self?.press(key) }
     shortcuts.onQuickInput = { [weak self] phrase in self?.sendQuickInput(phrase) }
@@ -362,7 +365,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     NotificationCenter.default.addObserver(self, selector: #selector(sceneChanged(_:)),
                                           name: UIScene.didActivateNotification, object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(networkPathChanged(_:)),
-                                          name: .tmuxLinkNetworkPathChanged, object: nil)
+                                          name: .bluelanderNetworkPathChanged, object: nil)
   }
 
   @objc private func sceneChanged(_ notification: Notification) {
@@ -418,7 +421,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     guard let current = rows.first(where: { Self.sameSession(session, $0) }) else {
       throw RelayError("会话已变化，请返回会话列表重新打开。")
     }
-    guard current.uploadVersion == 1 else { throw RelayError("请更新节点上的 tmux-link-agent 后再上传。") }
+    guard current.uploadVersion == 1 else { throw RelayError("请先更新终端主机端 (bluelander agent) 再上传。") }
     guard let pid = attachedClientPID, let instance = current.managedInstance, !instance.isEmpty,
           let directory = current.directory, directory.hasPrefix("/") else {
       throw RelayError("无法核对当前窗格与目录，请返回会话列表重新进入。")
@@ -700,11 +703,28 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     // SwiftUI keeps a popped NavigationStack destination's status-bar
     // preference, so the window root owns it and the visible terminal toggles it.
     RootHostingController.shared?.setStatusBarHidden(true)
+    setBarsHidden(true, animated: animated)
   }
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     RootHostingController.shared?.setStatusBarHidden(false)
+    setBarsHidden(false, animated: animated)
+  }
+
+  // On iOS 18+ the terminal owns the tab bar's visibility through UIKit so it slides out and back in
+  // alongside the push/pop (and a cancelled swipe-back). SwiftUI's `.toolbar(.hidden, for: .tabBar)`
+  // only re-shows the bar after the pop has finished, which made the tab icons pop in/blink.
+  // The navigation bar keeps SwiftUI's hidden preference too (SwiftUI re-shows it on tab reselection
+  // otherwise); un-hiding it here only starts its fade-in with the transition instead of after it.
+  private func setBarsHidden(_ hidden: Bool, animated: Bool) {
+    guard #available(iOS 18.0, *) else { return }
+    if let navigation = navigationController, navigation.isNavigationBarHidden != hidden {
+      navigation.setNavigationBarHidden(hidden, animated: animated)
+    }
+    if let tabs = tabBarController, tabs.isTabBarHidden != hidden {
+      tabs.setTabBarHidden(hidden, animated: animated)
+    }
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -713,7 +733,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   }
 
   private func startIslandIfAvailable() {
-    guard #available(iOS 16.1, *), island == nil, active, !completed, viewIfLoaded?.window != nil
+    // Respect the shared 灵动岛与锁屏 toggle owned by the task activity.
+    guard #available(iOS 16.1, *), island == nil, active, !completed, viewIfLoaded?.window != nil,
+          TaskIsland.shared.enabled
     else { return }
     island = TerminalIsland(activityState) { [weak self] _ in self?.renderStatus() }
   }
@@ -921,16 +943,31 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     decisionHandler(.cancel)
   }
 
-  // Terminal output is untrusted: only ordinary web links may leave the app.
+  // Terminal output is untrusted: only ordinary web links and Moonshot's own pairing/config
+  // links may leave the terminal. App links go through the router, which validates them,
+  // never echoes credentials and always asks for confirmation before pairing.
+  static let appLinkSchemes: Set<String> = ["moonshot", "redlander", "tmuxlink"]
+
   static func externalLink(_ raw: String) -> URL? {
     guard raw.count <= 2048, let url = URL(string: raw),
-          let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https" || appLinkSchemes.contains(scheme),
           let host = url.host, !host.isEmpty else { return nil }
     return url
   }
 
+  static func isAppLink(_ url: URL) -> Bool {
+    appLinkSchemes.contains(url.scheme?.lowercased() ?? "")
+  }
+
   private func openExternalLink(_ url: URL) {
     guard view.window != nil else { return }
+    if Self.isAppLink(url) {
+      // Delivered back to this scene's openURLContexts and handled by MoonshotRouter.
+      linkImpactFeedback.impactOccurred()
+      UIApplication.shared.open(url, options: [:])
+      return
+    }
     // A leftover sheet (or a browser opened earlier) would silently swallow
     // the present call. Replace it instead of dropping the tap.
     if let presented = presentedViewController {
@@ -1327,36 +1364,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   }
 
   nonisolated static func localizedFailure(_ message: String) -> String {
-    let lower = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    switch lower {
-    case "disconnected", "connection closed", "closed", "connection reset by peer", "broken pipe":
-      return "连接已断开"
-    case "connection refused":
-      return "连接被拒绝"
-    case "connection timed out", "timed out", "timeout", "the request timed out.":
-      return "连接超时"
-    case "network is unreachable", "no route to host":
-      return "网络不可达"
-    case "not connected":
-      return "尚未连接"
-    default:
-      if lower.contains("tls error") || lower.contains("secure connection") {
-        return "安全连接中断"
-      }
-      if lower.contains("network connection was lost") {
-        return "网络连接中断"
-      }
-      if lower.contains("appears to be offline") {
-        return "网络已离线"
-      }
-      if lower.contains("could not connect to the server") || lower.contains("cannot connect to host") {
-        return "暂时无法连接服务器"
-      }
-      if lower.contains("hostname could not be found") || lower.contains("specified hostname") {
-        return "网络域名解析失败"
-      }
-      return message
-    }
+    BluelanderError.userMessage(message)
   }
 
   nonisolated static func sameSession(_ original: RemoteSession, _ current: RemoteSession) -> Bool {
@@ -1486,6 +1494,7 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   }
   func stop() {
     active = false
+    navigationStatus?.stopped()
     retryTask?.cancel()
     resumeCheck?.cancel()
     expiry?.invalidate()

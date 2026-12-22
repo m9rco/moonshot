@@ -7,6 +7,8 @@ final class MoonshotAppDelegate: UIResponder, UIApplicationDelegate {
   static let catalog = AppStore()
   static let magpie = MagpieStore()
   static let radar = RadarStore()
+  /// Terminal hosts, app-level like the other module stores so every surface sees the same list.
+  static let profiles = ProfileStore()
 
   func application(
     _ app: UIApplication,
@@ -52,9 +54,10 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   private let magpie = MoonshotAppDelegate.magpie
   private let radar = MoonshotAppDelegate.radar
   private let center = TaskCenter.shared
+  private let profiles = MoonshotAppDelegate.profiles
   private let bluelanderActivity = WorkspaceActivity()
-  private let bluelanderEnrollment = EnrollmentStatus()
   private let bluelanderLinks = ClientImportLinks()
+  private var lastEnrollmentError: String?
 
   func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
                    completionHandler: @escaping (Bool) -> Void) {
@@ -94,9 +97,12 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   func sceneWillEnterForeground(_ scene: UIScene) {
     do {
       try RelayIdentity.processEnrollment()
-      bluelanderEnrollment.error = nil
+      lastEnrollmentError = nil
     } catch {
-      bluelanderEnrollment.error = "设备证书注册失败：" + error.localizedDescription
+      // Report each distinct failure once instead of on every return to the foreground.
+      let message = "终端设备证书登记失败：" + BluelanderError.userMessage(error)
+      if message != lastEnrollmentError { router.bannerMessage = message }
+      lastEnrollmentError = message
     }
   }
 
@@ -122,7 +128,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
       magpie: magpie,
       radar: radar,
       center: center,
-      bluelanderEnrollment: bluelanderEnrollment,
+      profiles: profiles,
       bluelanderLinks: bluelanderLinks,
       bluelanderActivity: bluelanderActivity
     )

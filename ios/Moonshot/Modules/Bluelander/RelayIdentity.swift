@@ -30,7 +30,7 @@ struct RelayCredential: Codable {
       let raw = SecKeyCopyExternalRepresentation(secret, nil) as Data?,
       let key = try? P256.Signing.PrivateKey(x963Representation: raw)
     else {
-      throw RelayError("需要包含 P-256 私钥的客户端证书")
+      throw RelayError("需要包含 P-256 私钥的设备证书")
     }
     let der = SecCertificateCopyData(cert) as Data
     try RelayIdentity.validate(der, for: key)
@@ -94,7 +94,7 @@ enum RelayIdentity {
       let point = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?,
       point == key.publicKey.x963Representation
     else {
-      throw RelayError("客户端证书与本机私钥不匹配")
+      throw RelayError("设备证书与本机私钥不匹配")
     }
   }
 
@@ -127,7 +127,7 @@ enum RelayIdentity {
       host.utf8.allSatisfy({
         (97...122).contains($0) || (48...57).contains($0) || $0 == 46 || $0 == 45
       })
-    else { throw RelayError("注册文件中的中转主机名无效") }
+    else { throw RelayError("登记文件中的中继主机名无效") }
     try validate(item.certificate, for: key)
     try write(item.certificate, account: "host." + host)
     cacheLock.lock()
@@ -163,6 +163,14 @@ enum RelayIdentity {
       || (UserDefaults.standard.stringArray(forKey: enrolledHosts) ?? []).contains(client.relayHost)
   }
 
+  /// Relays this phone holds an enrolled device certificate for, and whether it is still in the Keychain.
+  static func enrolledRelays() -> [(host: String, installed: Bool)] {
+    (UserDefaults.standard.stringArray(forKey: enrolledHosts) ?? []).map { host in
+      let installed = (try? read("host." + host)) != nil
+      return (host, installed)
+    }
+  }
+
   static func resolve(_ client: ClientProfile) throws -> RelayCredential? {
     let host = client.relayHost
     if client.importedIdentity == true {
@@ -174,7 +182,7 @@ enum RelayIdentity {
         credential = cached
       } else {
         guard let data = try read("profile." + client.id.uuidString) else {
-          throw RelayError("请重新导入客户端证书")
+          throw RelayError("请重新导入设备证书")
         }
         credential = try PropertyListDecoder().decode(RelayCredential.self, from: data)
         cacheLock.lock()
@@ -198,7 +206,7 @@ enum RelayIdentity {
       return credential
     }
     guard !requiresDeviceCertificate(client)
-    else { throw RelayError("此客户端需要 mTLS 设备证书，请在客户端配置中导入") }
+    else { throw RelayError("此终端主机需要 mTLS 设备证书，请在主机配置中导入") }
     return nil
   }
 }
@@ -273,7 +281,7 @@ struct TerminalTransport {
   private static func localizedNewSessionError(_ raw: String) -> String {
     switch raw.trimmingCharacters(in: .whitespacesAndNewlines) {
     case "new session unsupported":
-      return "远端主机的 tmux-link-agent 版本较旧，请升级后再新建会话。"
+      return "终端主机端 (bluelander agent) 版本较旧，请升级后再新建 tmux 会话。"
     case "duplicate session":
       return "已存在同名会话，请更换会话名称。"
     case "directory not found":
@@ -283,9 +291,9 @@ struct TerminalTransport {
     case "invalid directory":
       return "工作目录路径格式无效。"
     case "new session unavailable":
-      return "新建会话失败，请检查远端 tmux 服务状态。"
+      return "新建 tmux 会话失败，请检查终端主机上的 tmux 状态。"
     default:
-      return raw
+      return BluelanderError.userMessage(raw)
     }
   }
 

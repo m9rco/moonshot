@@ -44,7 +44,7 @@ final class ShortcutDrawer: UIView, UIGestureRecognizerDelegate {
     QuickInput(title: "/models", phrase: "/models", symbol: nil, group: .command, emphasized: false),
   ]
 
-  init(in viewport: UIView, accent: UIColor, leave: (() -> Void)? = nil,
+  init(in viewport: UIView, accent: UIColor, leave: (() -> Void)? = nil, openAI: (() -> Void)? = nil,
        reconnect: (() -> Void)? = nil, upload: (() -> Void)? = nil, press: @escaping (String) -> Void) {
     super.init(frame: viewport.bounds)
     autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -118,6 +118,21 @@ final class ShortcutDrawer: UIView, UIGestureRecognizerDelegate {
     }
     if !sessionButtons.isEmpty {
       keys.addArrangedSubview(makeRow(sessionButtons, spacing: 5, height: 46))
+    }
+    // Switch tabs without popping, so this terminal stays connected underneath.
+    if let openAI {
+      let button = makeActionTile(title: "AI 会话", symbol: "bubble.left.and.bubble.right", accent: accent)
+      button.configuration?.imagePlacement = .leading
+      button.configuration?.imagePadding = 6
+      button.accessibilityLabel = "切换到 AI 会话，终端保持连接"
+      button.accessibilityIdentifier = "terminal.openAI"
+      button.addAction(UIAction { [weak self] _ in
+        self?.settle(open: false)
+        openAI()
+      }, for: .touchUpInside)
+      keys.addArrangedSubview(makeRow([button], spacing: 5, height: 34))
+    }
+    if !sessionButtons.isEmpty || openAI != nil {
       keys.addArrangedSubview(makeDivider())
     }
 

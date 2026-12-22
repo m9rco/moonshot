@@ -6,12 +6,11 @@ struct MoonshotShellView: View {
   @ObservedObject var magpie: MagpieStore
   @ObservedObject var radar: RadarStore
   @ObservedObject var center: TaskCenter
+  @ObservedObject var profiles: ProfileStore
   @ObservedObject private var alerts = TaskAlerts.shared
-  let bluelanderEnrollment: EnrollmentStatus
   let bluelanderLinks: ClientImportLinks
   let bluelanderActivity: WorkspaceActivity
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @StateObject private var profiles = ProfileStore()
 
   var body: some View {
     TabView(selection: $router.selectedTab) {
@@ -26,11 +25,10 @@ struct MoonshotShellView: View {
         .moonshotTab(.redlander)
 
       Workspace(
-        enrollment: bluelanderEnrollment,
         clientLinks: bluelanderLinks,
         activity: bluelanderActivity,
         store: profiles,
-        path: $router.terminalPath
+        path: $router.terminalRoutes
       )
       .moonshotTab(.bluelander)
 
@@ -38,13 +36,46 @@ struct MoonshotShellView: View {
         .moonshotTab(.magpie)
     }
     .overlay {
-      if !center.floating.isEmpty {
+      // The full-screen terminal hides its own chrome; keep the AI dock off it too.
+      // The terminal drawer has an "AI 会话" tile instead.
+      if !center.floating.isEmpty && !router.terminalInForeground {
         FloatingConversationDock(items: center.floatingRows, restoring: center.restoring) { item in
           Task { await center.restoreFloat(item, router: router) }
         } remove: { item in
           center.removeFloat(item.id)
         }
       }
+    }
+    .overlay(alignment: .bottom) {
+      if router.terminalLaunching {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Text("正在打开终端…").font(.footnote)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .padding(.bottom, 64)
+        .transition(.opacity)
+        .accessibilityElement(children: .combine)
+      }
+    }
+    .confirmationDialog(
+      "在哪台终端主机打开？",
+      isPresented: Binding(
+        get: { router.terminalDirectoryRequest != nil },
+        set: { if !$0 { router.terminalDirectoryRequest = nil } }
+      ),
+      titleVisibility: .visible,
+      presenting: router.terminalDirectoryRequest
+    ) { directory in
+      ForEach(profiles.clients) { client in
+        Button(client.name) {
+          TerminalLauncher.launch(directory: directory, on: client, router: router)
+        }
+      }
+      Button("取消", role: .cancel) {}
+    } message: { directory in
+      Text("将在所选主机上新建 tmux 会话，工作目录为 \(directory)。该目录须在那台主机上存在。")
     }
     .allowsHitTesting(router.drawer == nil)
     .accessibilityHidden(router.drawer != nil)
@@ -68,6 +99,7 @@ struct MoonshotShellView: View {
     .environmentObject(magpie)
     .environmentObject(radar)
     .environmentObject(center)
+    .environmentObject(profiles)
     .onChange(of: router.selectedTab) { _, _ in router.drawer = nil }
     .onChange(of: redlander.hosts, initial: true) { _, _ in
       center.synchronize(with: redlander)

@@ -2,9 +2,11 @@ import SwiftUI
 
 struct MoonshotIdentityHubView: View {
   @Environment(\.dismiss) private var dismiss
+  @ObservedObject private var profiles = MoonshotAppDelegate.profiles
   @State private var showIdentity = false
   @State private var copyFailed = false
   @State private var copied = false
+  @State private var relays: [(host: String, installed: Bool)] = []
 
   var body: some View {
     NavigationStack {
@@ -28,6 +30,7 @@ struct MoonshotIdentityHubView: View {
               .font(.subheadline)
           }
         }
+        terminalCertificates
         Section("已启用的模块") {
           ForEach(LanderRegistry.active) { item in
             Label {
@@ -66,9 +69,51 @@ struct MoonshotIdentityHubView: View {
         ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
       }
       .sheet(isPresented: $showIdentity) { IdentitySheet() }
+      .onAppear { relays = RelayIdentity.enrolledRelays() }
       .alert("无法读取 SSH 公钥，请解锁设备后重试。", isPresented: $copyFailed) {
         Button("好") {}
       }
+    }
+  }
+
+  /// Bluelander's per-relay mTLS certificates, which are enrolled separately from the AI device certificate.
+  private var terminalCertificates: some View {
+    let imported = profiles.clients.filter { $0.importedIdentity == true }
+    return Section {
+      if relays.isEmpty && imported.isEmpty {
+        Text("尚未登记终端设备证书。中继要求 mTLS 时，用「文件」App 中 Moonshot 目录里的 tmux-link-device-public.pem 在电脑上签发证书并放回同一目录。")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+      ForEach(relays, id: \.host) { relay in
+        let users = profiles.clients.filter { $0.relayHost == relay.host && $0.importedIdentity != true }.count
+        LabeledContent {
+          Label(relay.installed ? "已登记" : "证书缺失",
+                systemImage: relay.installed ? "checkmark.seal" : "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(relay.installed ? Color.secondary : Color.orange)
+        } label: {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(relay.host).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
+            Text(users > 0 ? "\(users) 台终端主机使用" : "中继设备证书").font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        .privacySensitive()
+      }
+      ForEach(imported) { client in
+        LabeledContent {
+          Label("已导入 .p12", systemImage: "checkmark.seal").font(.caption).foregroundStyle(.secondary)
+        } label: {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(client.name).font(.subheadline).lineLimit(1)
+            Text(client.relayHost).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+          }
+        }
+        .privacySensitive()
+      }
+    } header: {
+      Text("终端证书")
+    } footer: {
+      Text("终端主机经中继连接时使用这些 mTLS 证书，与 AI 主机的设备证书分开登记。")
     }
   }
 }

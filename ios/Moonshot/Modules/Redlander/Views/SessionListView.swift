@@ -389,6 +389,15 @@ struct SessionListView: View {
                     .disabled(!connected)
                 }
                 archiveButton(for: session)
+                if !session.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        TerminalLauncher.request(directory: session.cwd,
+                                                 clients: MoonshotAppDelegate.profiles.clients, router: router)
+                    } label: {
+                        Label("在终端中打开此目录", systemImage: "terminal")
+                    }
+                    .accessibilityIdentifier("session.openInTerminal")
+                }
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: session.archived) {
                 archiveButton(for: session)

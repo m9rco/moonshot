@@ -6,7 +6,7 @@ import Security
 import UIKit
 
 extension Notification.Name {
-  static let tmuxLinkNetworkPathChanged = Notification.Name("dev.tmuxlink.networkPathChanged")
+  static let bluelanderNetworkPathChanged = Notification.Name("moonshot.bluelander.networkPathChanged")
 }
 
 /// Bridges Rust's SSH byte stream onto Apple's native `URLSessionWebSocketTask` (CFNetwork).
@@ -25,7 +25,7 @@ enum NativeWebSocketBridge {
     }
     DispatchQueue.main.async {
       NotificationCenter.default.post(
-        name: .tmuxLinkNetworkPathChanged,
+        name: .bluelanderNetworkPathChanged,
         object: nil,
         userInfo: [
           "satisfied": satisfied,
@@ -83,7 +83,7 @@ enum NativeWebSocketBridge {
     cacheLock.unlock()
 
     guard let cert = SecCertificateCreateWithData(nil, certDER as CFData) else {
-      throw RelayError("无效的 mTLS 客户端证书")
+      throw RelayError("无效的 mTLS 设备证书")
     }
 
     if let existing = findIdentity(matchingCertDER: certDER) {
@@ -107,7 +107,7 @@ enum NativeWebSocketBridge {
     var cfErr: Unmanaged<CFError>?
     guard let secKey = SecKeyCreateWithData(p256Key.x963Representation as CFData, keyAttrs as CFDictionary, &cfErr) else {
       let desc = cfErr?.takeRetainedValue().localizedDescription ?? "SecKeyCreateWithData failed"
-      throw RelayError("无法载入客户端私钥：\(desc)")
+      throw RelayError("无法载入设备私钥：\(desc)")
     }
 
     let certHashHex = SHA256.hash(data: certDER).map { String(format: "%02x", $0) }.joined()
@@ -122,7 +122,7 @@ enum NativeWebSocketBridge {
     ]
     let keyStatus = SecItemAdd(addKeyQuery as CFDictionary, nil)
     guard keyStatus == errSecSuccess || keyStatus == errSecDuplicateItem else {
-      throw RelayError("无法将客户端私钥存入钥匙串（\(keyStatus)）")
+      throw RelayError("无法将设备私钥存入钥匙串（\(keyStatus)）")
     }
 
     let addCertQuery: [String: Any] = [
@@ -133,7 +133,7 @@ enum NativeWebSocketBridge {
     ]
     let certStatus = SecItemAdd(addCertQuery as CFDictionary, nil)
     guard certStatus == errSecSuccess || certStatus == errSecDuplicateItem else {
-      throw RelayError("无法将客户端证书存入钥匙串（\(certStatus)）")
+      throw RelayError("无法将设备证书存入钥匙串（\(certStatus)）")
     }
 
     if let identity = findIdentity(matchingCertDER: certDER) {
@@ -165,7 +165,7 @@ enum NativeWebSocketBridge {
     }
 
     guard let identity = findIdentity(matchingCertDER: certDER) else {
-      throw RelayError("钥匙串中未能匹配客户端证书与私钥")
+      throw RelayError("钥匙串中未能匹配设备证书与私钥")
     }
     let cred = URLCredential(identity: identity, certificates: [cert], persistence: .forSession)
     storeCachedCredential(cred, for: cacheKey)
@@ -334,7 +334,7 @@ private final class CancelWatcher {
 /// so stale TLS sessions are retired immediately and disconnected terminals reconnect at 0ms.
 private final class NetworkPathWatcher {
   private let lock = NSLock()
-  private let queue = DispatchQueue(label: "dev.tmuxlink.network-path", qos: .utility)
+  private let queue = DispatchQueue(label: "moonshot.bluelander.network-path", qos: .utility)
   private var monitor: NWPathMonitor?
   private var lastSignature: String?
   private var lastPrimaryTransport: String?
@@ -574,8 +574,8 @@ private final class NativeWebSocketPump {
   private var lifecycleObservers: [NSObjectProtocol] = []
 
   private let openSemaphore = DispatchSemaphore(value: 0)
-  private let rxQueue = DispatchQueue(label: "dev.tmuxlink.native-ws-rx", qos: .userInitiated)
-  private let txQueue = DispatchQueue(label: "dev.tmuxlink.native-ws-tx", qos: .userInitiated)
+  private let rxQueue = DispatchQueue(label: "moonshot.bluelander.native-ws-rx", qos: .userInitiated)
+  private let txQueue = DispatchQueue(label: "moonshot.bluelander.native-ws-tx", qos: .userInitiated)
   private let pumpGroup = DispatchGroup()
 
   private var task: URLSessionWebSocketTask!

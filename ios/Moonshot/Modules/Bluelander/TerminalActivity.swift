@@ -8,7 +8,7 @@ struct TerminalActivityState: Codable, Hashable {
 
     var title: String {
       switch self {
-      case .connecting: return "连接中转"
+      case .connecting: return "连接中继"
       case .ssh: return "校验 SSH 主机"
       case .auth: return "验证 SSH 身份"
       case .attaching: return "接入 tmux"

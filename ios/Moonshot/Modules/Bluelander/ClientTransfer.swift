@@ -17,21 +17,21 @@ enum ClientTransfer {
   }
 
   static func parse(_ text: String) throws -> ClientProfile {
-    guard text.utf8.count <= maxBytes else { throw TransferError("客户端配置文本过长") }
+    guard text.utf8.count <= maxBytes else { throw TransferError("主机配置文本过长") }
     let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if input.hasPrefix("{") {
       return try profile(from: jsonFields(input))
     }
     if input.hasPrefix(prefix) {
       let query = input.dropFirst(prefix.count)
-      guard !query.contains("#") else { throw TransferError("客户端分享链接不能包含片段") }
+      guard !query.contains("#") else { throw TransferError("主机分享链接不能包含片段") }
       var values: [String: String] = [:]
       for pair in query.split(separator: "&", omittingEmptySubsequences: false) {
         let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2, let key = String(parts[0]).removingPercentEncoding,
           fields.contains(key), values[key] == nil,
           let value = String(parts[1]).removingPercentEncoding
-        else { throw TransferError("客户端分享链接包含重复、未知或无效的字段") }
+        else { throw TransferError("主机分享链接包含重复、未知或无效的字段") }
         values[key] = value
       }
       return try profile(from: values)
@@ -39,7 +39,7 @@ enum ClientTransfer {
     if input.hasPrefix("wss://") {
       return try profile(from: ["host": input])
     }
-    throw TransferError("请粘贴 Bluelander / Tmux Link 客户端分享链接、JSON 配置或 WSS 地址")
+    throw TransferError("请粘贴 Bluelander 主机分享链接（tmuxlink://）、JSON 配置或 WSS 地址")
   }
 
   static func link(for client: ClientProfile) throws -> String {
@@ -50,16 +50,16 @@ enum ClientTransfer {
         ? "true" : "false",
     ]
     let checked = try profile(from: values)
-    guard checked.valid, !client.name.isEmpty else { throw TransferError("请先补全客户端配置") }
+    guard checked.valid, !client.name.isEmpty else { throw TransferError("请先补全终端主机配置") }
     values["pin"] = checked.pin
     let query = try ["host", "port", "route", "user", "pin", "name", "requireMTLS"].map { key in
       guard let value = values[key]?.addingPercentEncoding(withAllowedCharacters: unreserved) else {
-        throw TransferError("客户端配置无法编码")
+        throw TransferError("主机配置无法编码")
       }
       return key + "=" + value
     }.joined(separator: "&")
     let link = prefix + query
-    guard link.utf8.count <= maxBytes else { throw TransferError("客户端分享链接过长") }
+    guard link.utf8.count <= maxBytes else { throw TransferError("主机分享链接过长") }
     return link
   }
 
@@ -128,7 +128,7 @@ enum ClientTransfer {
         (65...90).contains($0) || (97...122).contains($0)
           || (48...57).contains($0) || $0 == 45 || $0 == 95
       })
-    else { throw TransferError("名称、用户名或客户端路由无效") }
+    else { throw TransferError("名称、用户名或主机路由无效") }
     return ClientProfile(
       name: name, host: host, port: port, route: route, user: user,
       pin: try fingerprint(values["pin"] ?? ""), requireMTLS: requireMTLS)

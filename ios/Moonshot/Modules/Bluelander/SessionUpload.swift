@@ -48,7 +48,7 @@ extension TerminalTransport {
 
   static func upload(_ client: ClientProfile, session: RemoteSession, file: URL) async throws -> UploadReceipt {
     try Task.checkCancellation()
-    guard session.uploadVersion == 1 else { throw RelayError("请更新节点上的 tmux-link-agent 后再上传。") }
+    guard session.uploadVersion == 1 else { throw RelayError("请先更新终端主机端 (bluelander agent) 再上传。") }
     guard session.id >= 0, let instance = session.managedInstance, !instance.isEmpty, !instance.contains("\0"),
           let directory = session.directory, directory.hasPrefix("/"), !directory.contains("\0") else {
       throw RelayError("找不到可用的目标窗格与目录，请重新进入会话。")
@@ -74,7 +74,7 @@ extension TerminalTransport {
             while let chunk = try reader.read(upToCount: 4096), !chunk.isEmpty {
               guard data.count + chunk.count <= 32 * 1024 else {
                 shutdown(reader.fileDescriptor, SHUT_RDWR)
-                throw RelayError("节点返回的上传回执过大。")
+                throw RelayError("终端主机返回的上传回执过大。")
               }
               data.append(chunk)
             }
@@ -145,7 +145,7 @@ extension TerminalTransport {
     case "upload exists": throw RelayError("目标目录已有同名文件。请先重命名文件再上传。")
     case "upload target changed": throw RelayError("目标窗格或工作目录已变化，请重新选择目标。")
     case "upload invalid": throw RelayError("文件名、大小或目标目录无效。")
-    case "upload unsupported": throw RelayError("请更新节点上的 tmux-link-agent 后再上传。")
+    case "upload unsupported": throw RelayError("请先更新终端主机端 (bluelander agent) 再上传。")
     case "upload cancelled": throw CancellationError()
     case "upload incomplete", "upload timed out": throw RelayError("上传未得到完整回执，请在目标目录核实文件后再试。")
     default: throw RelayError("未取得上传回执。请检查连接、目标目录权限及文件是否已到达。")
@@ -226,7 +226,7 @@ final class SessionUploadFlow: ObservableObject {
 
   private func report(_ error: Error) {
     guard !Task.isCancelled else { return }
-    phase = .failed(error is CancellationError ? "上传已中断，请在目标目录核实文件后再试。" : error.localizedDescription)
+    phase = .failed(error is CancellationError ? "上传已中断，请在目标目录核实文件后再试。" : BluelanderError.userMessage(error))
   }
 }
 

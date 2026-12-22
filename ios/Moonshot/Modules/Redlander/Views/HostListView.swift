@@ -83,7 +83,7 @@ struct HostListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showIdentitySheet = true } label: {
-                        Label("设备身份", systemImage: "key")
+                        Label("设备与身份", systemImage: "person.crop.circle")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -99,7 +99,7 @@ struct HostListView: View {
         .sheet(item: $store.incomingInvite) { invite in
             PairHostSheet(prefilledInvite: invite)
         }
-        .sheet(isPresented: $showIdentitySheet) { IdentitySheet() }
+        .sheet(isPresented: $showIdentitySheet) { MoonshotIdentityHubView() }
         .alert("移除 AI 主机？", isPresented: Binding(
             get: { pendingDeleteHost != nil },
             set: { if !$0 { pendingDeleteHost = nil } }
@@ -124,7 +124,6 @@ private struct HostRowView: View {
     let host: HostProfile
     let worker: AppStore?
     let online: Bool
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var status: String {
         guard online, let worker else {
@@ -149,27 +148,8 @@ private struct HostRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-                : AnyLayout(HStackLayout(spacing: 8))
-            layout {
-                Text(host.name)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 5) {
-                    Circle().fill(online ? Color.green : .secondary).frame(width: 6, height: 6)
-                    Text(status).font(.caption).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            Text("\(host.user)@\(host.mode.subtitle)")
-                .font(.footnote).foregroundStyle(.secondary)
-                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                .truncationMode(.middle)
-            Text("\(routing) · \(host.shortFingerprint)")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .privacySensitive()
+        HostStatusRow(name: host.name, status: status, online: online,
+                      subtitle: "\(host.user)@\(host.mode.subtitle)",
+                      detail: "\(routing) · \(host.shortFingerprint)")
     }
 }
