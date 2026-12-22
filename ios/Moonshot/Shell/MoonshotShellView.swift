@@ -8,6 +8,8 @@ struct MoonshotShellView: View {
   @ObservedObject var center: TaskCenter
   @ObservedObject var profiles: ProfileStore
   @ObservedObject private var alerts = TaskAlerts.shared
+  @ObservedObject private var machineLinks = MachineLinkStore.shared
+  @ObservedObject private var terminalMonitor = TerminalTaskMonitor.shared
   let bluelanderLinks: ClientImportLinks
   let bluelanderActivity: WorkspaceActivity
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -100,12 +102,28 @@ struct MoonshotShellView: View {
     .environmentObject(radar)
     .environmentObject(center)
     .environmentObject(profiles)
+    .environmentObject(machineLinks)
+    .environmentObject(terminalMonitor)
     .onChange(of: router.selectedTab) { _, _ in router.drawer = nil }
+    .onChange(of: router.terminalInForeground, initial: true) { _, inForeground in
+      terminalMonitor.setTerminalInForeground(inForeground)
+    }
     .onChange(of: redlander.hosts, initial: true) { _, _ in
       center.synchronize(with: redlander)
+      machineLinks.prune(
+        validAI: Set(redlander.hosts.map(\.id)),
+        validTerminals: Set(profiles.clients.map(\.id))
+      )
       if case let .sessions(id, owner) = router.drawer, center.worker(id)?.conversationOwner != owner {
         router.drawer = nil
       }
+    }
+    .onChange(of: profiles.clients, initial: true) { _, clients in
+      terminalMonitor.synchronize(clients: clients)
+      machineLinks.prune(
+        validAI: Set(redlander.hosts.map(\.id)),
+        validTerminals: Set(clients.map(\.id))
+      )
     }
     .onChange(of: [redlander.isNetworkAvailable, redlander.isOnWiFi], initial: true) { _, _ in
       center.network(available: redlander.isNetworkAvailable, wifi: redlander.isOnWiFi)
@@ -132,7 +150,7 @@ struct MoonshotShellView: View {
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
       profiles.importBootstrapIfPresent()
     }
-    .tint(router.selectedTab.accentColor)
+    .tint(MoonshotTab.hub.accentColor)
     .alert(
       router.bannerMessage ?? "",
       isPresented: Binding(
@@ -147,6 +165,8 @@ struct MoonshotShellView: View {
 
 private extension View {
   func moonshotTab(_ tab: MoonshotTab) -> some View {
-    tabItem { Label(tab.title, systemImage: tab.iconName) }.tag(tab)
+    tint(tab.accentColor)
+      .tabItem { Label(tab.title, systemImage: tab.iconName) }
+      .tag(tab)
   }
 }

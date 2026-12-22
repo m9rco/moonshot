@@ -280,4 +280,48 @@ final class RelayClientCertificateStore {
         }
         return nil
     }
+
+    /// Read-only fallback credential for Bluelander when a relay host has no Bluelander-specific
+    /// certificate enrolled. Never creates, rotates, or deletes any Keychain item.
+    func bluelanderFallbackCredential(for host: String) -> (certificate: Data, privateKeyDER: Data)? {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty,
+              let expectedHost = enrolledHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              expectedHost == normalized,
+              let certData = UserDefaults.standard.data(forKey: certDefaultsKey),
+              !certData.isEmpty
+        else {
+            return nil
+        }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: keyTag,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecReturnRef as String: true,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let keyRef = item,
+              let rawX963 = SecKeyCopyExternalRepresentation(keyRef as! SecKey, nil) as Data?,
+              let keyDER = Self.validatedPrivateKeyDER(fromX963: rawX963, matchingCertificateDER: certData)
+        else {
+            return nil
+        }
+
+        return (certificate: certData, privateKeyDER: keyDER)
+    }
+
+    static func validatedPrivateKeyDER(fromX963 rawX963: Data, matchingCertificateDER certData: Data) -> Data? {
+        guard let p256Key = try? P256.Signing.PrivateKey(x963Representation: rawX963),
+              let cert = SecCertificateCreateWithData(nil, certData as CFData),
+              let certPubKey = SecCertificateCopyKey(cert),
+              let certPubX963 = SecKeyCopyExternalRepresentation(certPubKey, nil) as Data?,
+              certPubX963 == p256Key.publicKey.x963Representation
+        else {
+            return nil
+        }
+        return p256Key.derRepresentation
+    }
 }

@@ -2,6 +2,9 @@ import SwiftUI
 
 struct TaskCenterView: View {
   @EnvironmentObject private var center: TaskCenter
+  @EnvironmentObject private var terminalMonitor: TerminalTaskMonitor
+  @EnvironmentObject private var profiles: ProfileStore
+  @EnvironmentObject private var machineLinks: MachineLinkStore
   @ObservedObject var router: MoonshotRouter
   @State private var scope: TaskScope = .all
   private var hostFilter: UUID? { router.taskFilter.hostID }
@@ -14,11 +17,12 @@ struct TaskCenterView: View {
   @State private var deleting: HostTask?
 
   private var hosts: [HostProfile] { center.monitored.filter { hostFilter == nil || $0.id == hostFilter } }
+  private var hasSelection: Bool { !center.selected.isEmpty || !terminalMonitor.selected.isEmpty }
 
   var body: some View {
     NavigationStack {
       Group {
-        if center.selected.isEmpty {
+        if !hasSelection {
           onboarding
         } else {
           taskList
@@ -49,7 +53,7 @@ struct TaskCenterView: View {
           }
         }
         ToolbarItem(placement: .principal) {
-          if !center.selected.isEmpty { taskTitle }
+          if hasSelection { taskTitle }
         }
         ToolbarItem(placement: .topBarLeading) {
           Button { activity = true } label: {
@@ -58,7 +62,7 @@ struct TaskCenterView: View {
           .accessibilityIdentifier("tasks.activity")
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-          if !center.selected.isEmpty {
+          if hasSelection {
             Button {
               searching.toggle()
               if !searching { query = "" }
@@ -123,7 +127,7 @@ struct TaskCenterView: View {
   }
 
   private var onboarding: some View {
-    let empty = center.profiles.isEmpty
+    let empty = center.profiles.isEmpty && profiles.clients.isEmpty
     return List {
       MoonBanner(title: "多主机协作", detail: "集中查看审批、异常与结果",
                  label: empty ? "添加 AI 主机" : "选择主机",
@@ -140,13 +144,23 @@ struct TaskCenterView: View {
     }
   }
 
+  private func filteredTerminalItems(search: String) -> [TerminalTaskItem] {
+    guard router.taskFilter.brand == nil else { return [] }
+    let base = terminalMonitor.filteredItems(scope: scope, query: search)
+    guard let hostID = router.taskFilter.hostID else { return base }
+    guard let linkedTerminalID = machineLinks.linkedTerminalID(for: hostID) else { return [] }
+    return base.filter { $0.client.id == linkedTerminalID }
+  }
+
   private var taskList: some View {
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let rows = center.rows.filter { router.taskFilter.matches($0) && $0.matches(search) }
     let groups = Dictionary(grouping: rows, by: \.scope)
+    let terminalItems = filteredTerminalItems(search: search)
     let disconnected = hosts.filter { !center.online($0.id) }
     let showHosts = (scope == .all || scope == .failures) && !disconnected.isEmpty
-    let visible: [TaskScope] = scope == .all ? [.attention, .failures, .active, .results] : [scope]
+    let visibleBeforeTerminal: [TaskScope] = scope == .all ? [.attention, .failures, .active] : (scope == .results ? [] : [scope])
+    let showResults = (scope == .all || scope == .results) && groups[.results] != nil
     return List {
       overview
         .listRowInsets(EdgeInsets())
@@ -159,47 +173,71 @@ struct TaskCenterView: View {
           }
         }
       }
-      if !showHosts && visible.allSatisfy({ groups[$0] == nil }) {
+      if !showHosts && visibleBeforeTerminal.allSatisfy({ groups[$0] == nil }) && !showResults && terminalItems.isEmpty {
         ContentUnavailableView(
           search.isEmpty ? "这里暂时没有任务" : "没有匹配的任务",
           systemImage: search.isEmpty ? "checkmark.circle" : "magnifyingglass",
           description: Text(search.isEmpty ? "下拉刷新，或切换主机和状态。" : "试试其他项目、会话或主机名。")
         ).listRowBackground(Color.clear)
       }
-      ForEach(visible) { section in
+      ForEach(visibleBeforeTerminal) { section in
         if let items = groups[section] {
-          Section {
-            ForEach(items) { row in
-              Button {
-                if row.scope == .active && row.online { open(row.host, row.session) }
-                else { review = row }
-              } label: { HostTaskRow(row: row) }
-              .buttonStyle(.plain)
-              .accessibilityIdentifier("tasks.item.\(row.host.id).\(row.session.sessionListID)")
-              .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if row.scope == .failures {
-                  Button {
-                    deleting = row
-                  } label: {
-                    Label("删除", systemImage: "trash")
-                  }
-                  .tint(.red)
-                  .accessibilityIdentifier("tasks.failure.delete")
-                }
-              }
+          aiTaskSection(section, items: items)
+        }
+      }
+      if !terminalItems.isEmpty {
+        Section("终端中的 AI 任务 · \(terminalItems.count)") {
+          ForEach(terminalItems) { item in
+            Button {
+              router.open(item.client, session: item.session)
+            } label: {
+              TerminalTaskRow(item: item)
             }
-          } header: {
-            Text("\(section.heading) · \(items.count)")
-          } footer: {
-            if section == .results { Text("空闲会话按更新时间排列，打开可核对最后一轮输出。") }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("tasks.terminal.\(item.client.id).\(item.session.id)")
           }
         }
+      }
+      if showResults, let items = groups[.results] {
+        aiTaskSection(.results, items: items)
       }
     }
     .listStyle(.insetGrouped)
     .listSectionSpacing(10)
-    .refreshable { await center.refreshAll() }
+    .refreshable {
+      async let ai: Void = center.refreshAll()
+      async let term: Void = terminalMonitor.refreshAll(clients: profiles.clients)
+      _ = await (ai, term)
+    }
     .scrollDismissesKeyboard(.interactively)
+  }
+
+  private func aiTaskSection(_ section: TaskScope, items: [HostTask]) -> some View {
+    Section {
+      ForEach(items) { row in
+        Button {
+          if row.scope == .active && row.online { open(row.host, row.session) }
+          else { review = row }
+        } label: { HostTaskRow(row: row) }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("tasks.item.\(row.host.id).\(row.session.sessionListID)")
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+          if row.scope == .failures {
+            Button {
+              deleting = row
+            } label: {
+              Label("删除", systemImage: "trash")
+            }
+            .tint(.red)
+            .accessibilityIdentifier("tasks.failure.delete")
+          }
+        }
+      }
+    } header: {
+      Text("\(section.heading) · \(items.count)")
+    } footer: {
+      if section == .results { Text("空闲会话按更新时间排列，打开可核对最后一轮输出。") }
+    }
   }
 
   private var overview: some View {
@@ -243,14 +281,35 @@ struct TaskCenterView: View {
   }
 
   private var taskTitle: some View {
+    let aiCount = hosts.count
     let online = hosts.filter { center.online($0.id) }.count
-    let label = hostFilter == nil ? "全部主机" : hosts.first?.name
-    let subtitle = [label, router.taskFilter.brand?.shortBadge, "\(online)/\(hosts.count) 在线"]
-      .compactMap { $0 }.joined(separator: " · ")
+    let termTotal = terminalMonitor.selected.count
+    let termReachable = terminalMonitor.selected.filter { !terminalMonitor.unreachable.contains($0) }.count
+    let allGood = online == aiCount && termReachable == termTotal
+    let subtitle: String
+    if aiCount == 0 && termTotal > 0 {
+      subtitle = "终端监控 · \(termReachable)/\(termTotal) 可达"
+    } else {
+      let label: String?
+      if let _ = hostFilter {
+        label = hosts.first?.name
+      } else if termTotal > 0 {
+        label = nil
+      } else {
+        label = "全部主机"
+      }
+      let parts = [
+        label,
+        router.taskFilter.brand?.shortBadge,
+        "\(online)/\(aiCount) 在线",
+        termTotal > 0 ? "\(termTotal) 终端" : nil,
+      ].compactMap { $0 }
+      subtitle = parts.joined(separator: " · ")
+    }
     return VStack(spacing: 2) {
       Text("任务中心").font(.subheadline.weight(.semibold))
       HStack(spacing: 4) {
-        Circle().fill(online == hosts.count ? Color.green : .orange).frame(width: 5, height: 5)
+        Circle().fill(allGood ? Color.green : .orange).frame(width: 5, height: 5)
         Text(subtitle).font(.caption2).lineLimit(1).truncationMode(.middle)
       }
       .foregroundStyle(.secondary)
@@ -384,8 +443,68 @@ private struct HostTaskRow: View {
   }
 }
 
-private struct TaskCenterSettings: View {
+private struct TerminalTaskRow: View {
+  let item: TerminalTaskItem
+
+  private var isWaiting: Bool { item.signal == .waiting }
+  private var badgeColor: Color { isWaiting ? .orange : MoonshotTab.bluelander.accentColor }
+  private var badgeTitle: String { isWaiting ? "等待输入" : "运行中" }
+
+  private var metadata: String {
+    [item.client.name, item.session.directory ?? ""]
+      .filter { !$0.isEmpty }
+      .joined(separator: " · ")
+  }
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "terminal.fill")
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(MoonshotTab.bluelander.accentColor)
+        .frame(width: 19, height: 20)
+        .accessibilityLabel(badgeTitle)
+
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 6) {
+          Text(item.session.name)
+            .font(.subheadline.monospaced().weight(.medium))
+            .lineLimit(1)
+          Text(badgeTitle)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(badgeColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(badgeColor.opacity(0.14), in: Capsule())
+        }
+        Text(metadata)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.middle)
+        if let sample = item.session.activitySample?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !sample.isEmpty {
+          Text(sample)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+      }
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.right")
+        .font(.caption2.bold())
+        .foregroundStyle(.tertiary)
+        .padding(.top, 4)
+    }
+    .padding(.vertical, 1)
+    .contentShape(Rectangle())
+    .privacySensitive()
+  }
+}
+
+struct TaskCenterSettings: View {
   @EnvironmentObject private var center: TaskCenter
+  @EnvironmentObject private var terminalMonitor: TerminalTaskMonitor
+  @EnvironmentObject private var profiles: ProfileStore
   @Environment(\.dismiss) private var dismiss
   @ObservedObject var router: MoonshotRouter
   var body: some View {
@@ -420,6 +539,46 @@ private struct TaskCenterSettings: View {
           Text("同步主机")
         } footer: {
           Text("选中的主机在前台独立刷新。关闭同步会断开当前连接，保留配对和远端任务。")
+        }
+
+        Section {
+          if profiles.clients.isEmpty {
+            Text("尚未配对终端主机。")
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+          } else {
+            ForEach(profiles.clients) { client in
+              Toggle(isOn: Binding(
+                get: { terminalMonitor.selected.contains(client.id) },
+                set: { value in
+                  var ids = terminalMonitor.selected
+                  if value { ids.insert(client.id) } else { ids.remove(client.id) }
+                  terminalMonitor.setSelection(ids, clients: profiles.clients)
+                }
+              )) {
+                VStack(alignment: .leading, spacing: 4) {
+                  Text(client.name).font(.subheadline.weight(.medium))
+                  Text("\(client.user) · \(client.relayHost)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                  if let date = terminalMonitor.lastSynced[client.id] {
+                    Text("上次轮询 \(date.formatted(date: .abbreviated, time: .standard))")
+                      .font(.caption)
+                      .foregroundStyle(.secondary)
+                  } else if terminalMonitor.unreachable.contains(client.id) {
+                    Text("暂时无法连接")
+                      .font(.caption)
+                      .foregroundStyle(.orange)
+                  }
+                }
+              }
+              .accessibilityIdentifier("tasks.terminal.toggle.\(client.id)")
+            }
+          }
+        } header: {
+          Text("终端主机（tmux AI 任务）")
+        } footer: {
+          Text("按需轮询选中的终端主机（约 25 秒），检测 tmux 中等待输入或运行中的 AI 会话；全屏使用终端时自动暂停以避免争抢隧道。")
         }
         TaskIslandSettings()
         TaskAlertSettings()

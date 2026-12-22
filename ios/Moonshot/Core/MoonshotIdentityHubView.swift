@@ -6,7 +6,8 @@ struct MoonshotIdentityHubView: View {
   @State private var showIdentity = false
   @State private var copyFailed = false
   @State private var copied = false
-  @State private var relays: [(host: String, installed: Bool)] = []
+  @State private var relays: [(host: String, installed: Bool, sharedFallback: Bool)] = []
+  @State private var sharedFallbackHost: String?
 
   var body: some View {
     NavigationStack {
@@ -69,31 +70,68 @@ struct MoonshotIdentityHubView: View {
         ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
       }
       .sheet(isPresented: $showIdentity) { IdentitySheet() }
-      .onAppear { relays = RelayIdentity.enrolledRelays() }
+      .onAppear {
+        let enrolled = RelayIdentity.enrolledRelays()
+        relays = enrolled.map { item in
+          (item.host, item.installed, !item.installed && RelayIdentity.sharedFallbackHost(for: item.host))
+        }
+        if let universalHost = RelayClientCertificateStore.shared.enrolledHost?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !universalHost.isEmpty,
+           !enrolled.contains(where: { $0.host == universalHost }),
+           RelayIdentity.sharedFallbackHost(for: universalHost) {
+          sharedFallbackHost = universalHost
+        } else {
+          sharedFallbackHost = nil
+        }
+      }
       .alert("无法读取 SSH 公钥，请解锁设备后重试。", isPresented: $copyFailed) {
         Button("好") {}
       }
     }
   }
 
-  /// Bluelander's per-relay mTLS certificates, which are enrolled separately from the AI device certificate.
+  /// Bluelander's per-relay mTLS certificates, with read-only fallback to Moonshot's universal device cert.
   private var terminalCertificates: some View {
     let imported = profiles.clients.filter { $0.importedIdentity == true }
     return Section {
-      if relays.isEmpty && imported.isEmpty {
+      if relays.isEmpty && imported.isEmpty && sharedFallbackHost == nil {
         Text("尚未登记终端设备证书。中继要求 mTLS 时，用「文件」App 中 Moonshot 目录里的 tmux-link-device-public.pem 在电脑上签发证书并放回同一目录。")
           .font(.footnote).foregroundStyle(.secondary)
       }
       ForEach(relays, id: \.host) { relay in
         let users = profiles.clients.filter { $0.relayHost == relay.host && $0.importedIdentity != true }.count
         LabeledContent {
-          Label(relay.installed ? "已登记" : "证书缺失",
-                systemImage: relay.installed ? "checkmark.seal" : "exclamationmark.triangle")
-            .font(.caption)
-            .foregroundStyle(relay.installed ? Color.secondary : Color.orange)
+          if relay.installed {
+            Label("已登记", systemImage: "checkmark.seal")
+              .font(.caption)
+              .foregroundStyle(Color.secondary)
+          } else if relay.sharedFallback {
+            Label("已复用 Moonshot 通用设备证书", systemImage: "checkmark.seal")
+              .font(.caption)
+              .foregroundStyle(Color.secondary)
+          } else {
+            Label("证书缺失", systemImage: "exclamationmark.triangle")
+              .font(.caption)
+              .foregroundStyle(Color.orange)
+          }
         } label: {
           VStack(alignment: .leading, spacing: 2) {
             Text(relay.host).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
+            Text(users > 0 ? "\(users) 台终端主机使用" : "中继设备证书").font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        .privacySensitive()
+      }
+      if let fallbackHost = sharedFallbackHost {
+        let users = profiles.clients.filter { $0.relayHost == fallbackHost && $0.importedIdentity != true }.count
+        LabeledContent {
+          Label("已复用 Moonshot 通用设备证书", systemImage: "checkmark.seal")
+            .font(.caption)
+            .foregroundStyle(Color.secondary)
+        } label: {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(fallbackHost).font(.subheadline.monospaced()).lineLimit(1).truncationMode(.middle)
             Text(users > 0 ? "\(users) 台终端主机使用" : "中继设备证书").font(.caption).foregroundStyle(.secondary)
           }
         }
@@ -113,7 +151,7 @@ struct MoonshotIdentityHubView: View {
     } header: {
       Text("终端证书")
     } footer: {
-      Text("终端主机经中继连接时使用这些 mTLS 证书，与 AI 主机的设备证书分开登记。")
+      Text("终端主机经中继连接时优先使用专属证书；未单独登记时会自动复用同一中继域名的 Moonshot 通用设备证书。")
     }
   }
 }

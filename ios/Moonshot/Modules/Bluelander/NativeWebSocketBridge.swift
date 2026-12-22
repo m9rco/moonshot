@@ -1,7 +1,6 @@
 import CryptoKit
 import Darwin
 import Foundation
-import Network
 import Security
 import UIKit
 
@@ -19,25 +18,40 @@ enum NativeWebSocketBridge {
   private static let cacheLock = NSLock()
   private static var credentialCache: [Data: URLCredential] = [:]
   private static let pool = NativeWebSocketSessionPool()
-  private static let pathWatcher = NetworkPathWatcher { satisfied, interfaceChanged in
-    if interfaceChanged || satisfied {
-      pool.retireAll()
-    }
-    DispatchQueue.main.async {
-      NotificationCenter.default.post(
-        name: .bluelanderNetworkPathChanged,
-        object: nil,
-        userInfo: [
-          "satisfied": satisfied,
-          "interfaceChanged": interfaceChanged,
-        ]
-      )
-    }
-  }
+  private static var networkWatcherStarted = false
 
   static func register() {
     tl_set_ws_connector(nativeWebSocketConnect)
-    pathWatcher.start()
+    startNetworkWatcher()
+  }
+
+  private static func startNetworkWatcher() {
+    cacheLock.lock()
+    let shouldStart = !networkWatcherStarted
+    if shouldStart { networkWatcherStarted = true }
+    cacheLock.unlock()
+    guard shouldStart else { return }
+    NetworkMonitor.shared.addObserver { transition in
+      guard !transition.isInitial, transition.transportChanged else { return }
+      let satisfied = transition.snapshot.isAvailable
+      let interfaceChanged = transition.interfaceChanged
+      if interfaceChanged || satisfied {
+        pool.retireAll()
+      }
+      DispatchQueue.main.async {
+        NotificationCenter.default.post(
+          name: .bluelanderNetworkPathChanged,
+          object: nil,
+          userInfo: [
+            "satisfied": satisfied,
+            "isSatisfied": satisfied,
+            "isOnWiFi": transition.snapshot.isOnWiFi,
+            "interfaceChanged": interfaceChanged,
+          ]
+        )
+      }
+    }
+    NetworkMonitor.shared.start()
   }
 
   /// Non-destructively retires pooled URLSessions so subsequent dials create fresh
@@ -327,67 +341,6 @@ private final class CancelWatcher {
     if shouldCloseRaw {
       Darwin.close(fd)
     }
-  }
-}
-
-/// Monitors iOS network interface transitions (Wi-Fi <-> 4G/5G, offline <-> online)
-/// so stale TLS sessions are retired immediately and disconnected terminals reconnect at 0ms.
-private final class NetworkPathWatcher {
-  private let lock = NSLock()
-  private let queue = DispatchQueue(label: "moonshot.bluelander.network-path", qos: .utility)
-  private var monitor: NWPathMonitor?
-  private var lastSignature: String?
-  private var lastPrimaryTransport: String?
-  private let onChange: (Bool, Bool) -> Void
-
-  init(onChange: @escaping (Bool, Bool) -> Void) {
-    self.onChange = onChange
-  }
-
-  func start() {
-    lock.lock()
-    guard monitor == nil else {
-      lock.unlock()
-      return
-    }
-    let mon = NWPathMonitor()
-    mon.pathUpdateHandler = { [weak self] path in
-      self?.handle(path)
-    }
-    monitor = mon
-    lock.unlock()
-    mon.start(queue: queue)
-  }
-
-  private func handle(_ path: NWPath) {
-    let satisfied = path.status == .satisfied
-    // Track primary transport class only (wifi vs cell vs eth) so background VPN/utun
-    // or secondary Wi-Fi Assist interface flaps never tear down live terminal sockets.
-    let primaryTransport: String
-    if !satisfied {
-      primaryTransport = "none"
-    } else if path.usesInterfaceType(.wiredEthernet) {
-      primaryTransport = "eth"
-    } else if path.usesInterfaceType(.wifi) {
-      primaryTransport = "wifi"
-    } else if path.usesInterfaceType(.cellular) {
-      primaryTransport = "cell"
-    } else {
-      primaryTransport = "other"
-    }
-    let signature = "\(satisfied ? "up" : "down")|\(primaryTransport)"
-
-    lock.lock()
-    let previousSignature = lastSignature
-    let previousPrimary = lastPrimaryTransport
-    lastSignature = signature
-    lastPrimaryTransport = primaryTransport
-    lock.unlock()
-
-    // Ignore the initial baseline path emission at launch.
-    guard let previousSignature, previousSignature != signature else { return }
-    let interfaceChanged = satisfied && previousPrimary != nil && previousPrimary != "none" && previousPrimary != primaryTransport
-    onChange(satisfied, interfaceChanged)
   }
 }
 

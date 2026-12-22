@@ -76,6 +76,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
     redlander.refreshDeviceIdentityAndBootstrap()
     center.synchronize(with: redlander)
     center.foreground(true)
+    TerminalTaskMonitor.shared.setForeground(true)
     if magpie.isConfigured {
       Task {
         await magpie.refreshAll(silent: true)
@@ -87,6 +88,7 @@ final class MoonshotSceneDelegate: UIResponder, UIWindowSceneDelegate {
   func sceneWillResignActive(_ scene: UIScene) {
     bluelanderActivity.isActive = false
     center.foreground(false)
+    TerminalTaskMonitor.shared.setForeground(false)
   }
 
   func sceneDidEnterBackground(_ scene: UIScene) {

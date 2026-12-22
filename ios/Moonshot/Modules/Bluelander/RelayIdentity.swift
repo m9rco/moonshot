@@ -45,11 +45,13 @@ enum RelayIdentity {
   private static let cacheLock = NSLock()
   private static var profileCache: [UUID: RelayCredential] = [:]
   private static var hostCache: [String: RelayCredential] = [:]
+  private static var fallbackCache: [String: RelayCredential] = [:]
 
   static func clearCache() {
     cacheLock.lock()
     profileCache.removeAll()
     hostCache.removeAll()
+    fallbackCache.removeAll()
     cacheLock.unlock()
     NativeWebSocketBridge.clearCache()
   }
@@ -171,6 +173,15 @@ enum RelayIdentity {
     }
   }
 
+  /// True when `host` has no Bluelander-specific enrolled cert, yet can safely reuse Moonshot's
+  /// universal device certificate (`RelayClientCertificateStore`) as a read-only mTLS fallback.
+  static func sharedFallbackHost(for host: String) -> Bool {
+    let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    guard !normalized.isEmpty else { return false }
+    if (try? read("host." + normalized)) != nil { return false }
+    return RelayClientCertificateStore.shared.bluelanderFallbackCredential(for: normalized) != nil
+  }
+
   static func resolve(_ client: ClientProfile) throws -> RelayCredential? {
     let host = client.relayHost
     if client.importedIdentity == true {
@@ -202,6 +213,17 @@ enum RelayIdentity {
       let credential = RelayCredential(host: host, certificate: cert, privateKey: key.derRepresentation)
       cacheLock.lock()
       hostCache[host] = credential
+      cacheLock.unlock()
+      return credential
+    }
+    cacheLock.lock()
+    let cachedFallback = fallbackCache[host]
+    cacheLock.unlock()
+    if let cachedFallback { return cachedFallback }
+    if let fallback = RelayClientCertificateStore.shared.bluelanderFallbackCredential(for: host) {
+      let credential = RelayCredential(host: host, certificate: fallback.certificate, privateKey: fallback.privateKeyDER)
+      cacheLock.lock()
+      fallbackCache[host] = credential
       cacheLock.unlock()
       return credential
     }

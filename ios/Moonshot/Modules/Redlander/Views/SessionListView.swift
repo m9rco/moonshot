@@ -391,8 +391,13 @@ struct SessionListView: View {
                 archiveButton(for: session)
                 if !session.cwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
-                        TerminalLauncher.request(directory: session.cwd,
-                                                 clients: MoonshotAppDelegate.profiles.clients, router: router)
+                        TerminalLauncher.request(
+                            directory: session.cwd,
+                            forAIHostID: store.activeHost?.id ?? host.id,
+                            clients: MoonshotAppDelegate.profiles.clients,
+                            links: MachineLinkStore.shared,
+                            router: router
+                        )
                     } label: {
                         Label("在终端中打开此目录", systemImage: "terminal")
                     }

@@ -80,7 +80,13 @@ struct WorkspaceSessionSection<Rows: View>: View {
 
     private var openInTerminalButton: some View {
         Button {
-            TerminalLauncher.request(directory: group.id, clients: MoonshotAppDelegate.profiles.clients, router: router)
+            TerminalLauncher.request(
+                directory: group.id,
+                forAIHostID: store.activeHost?.id ?? hostID,
+                clients: MoonshotAppDelegate.profiles.clients,
+                links: MachineLinkStore.shared,
+                router: router
+            )
         } label: {
             Label("在终端中打开此目录", systemImage: "terminal")
         }

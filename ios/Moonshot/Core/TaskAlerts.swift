@@ -191,6 +191,10 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
       openMagpieRequested = true
       return
     }
+    if category == TerminalTaskMonitor.notificationCategory, action == UNNotificationDefaultActionIdentifier {
+      destination = TaskDestination(scope: .attention)
+      return
+    }
     guard category == Self.category, action == UNNotificationDefaultActionIdentifier else { return }
     let parts = identifier.split(separator: ".")
     guard parts.count == 2, let token = UUID(uuidString: String(parts[0])),
@@ -220,7 +224,10 @@ final class TaskAlerts: NSObject, ObservableObject, UNUserNotificationCenterDele
     if category == RadarStore.notificationCategory || category == MagpieStore.resetNotificationCategory {
       return [.banner, .list, .sound]
     }
-    return enabled && category == Self.category ? [.banner, .list, .sound] : []
+    if enabled && (category == Self.category || category == TerminalTaskMonitor.notificationCategory) {
+      return [.banner, .list, .sound]
+    }
+    return []
   }
 }
 

@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Network
 import SwiftUI
 import UIKit
 
@@ -141,8 +140,7 @@ final class AppStore: ObservableObject {
     // A client belongs to exactly one connection. Its identity also fences late RPCs
     // and stream events, even if the user reconnects to the same host.
     private var client = AgentClient()
-    private let pathMonitor = NWPathMonitor()
-    private let pathMonitorQueue = DispatchQueue(label: "dev.redlander.network-monitor")
+    private var networkObserver: NetworkMonitorObserverToken?
     private var hasReceivedInitialPath = false
     private var activeSubscribedKey: (AgentKind, String)?
     private var isConnecting: Bool { activeConnectTask != nil }
@@ -205,14 +203,17 @@ final class AppStore: ObservableObject {
     }
 
     private func startNetworkMonitor() {
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            let available = (path.status == .satisfied)
-            let onWiFi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+        isNetworkAvailable = NetworkMonitor.shared.isAvailable
+        isOnWiFi = NetworkMonitor.shared.isOnWiFi
+        let tokenID = NetworkMonitor.shared.addObserver(deliverCurrentIfAvailable: true) { [weak self] transition in
+            let available = transition.snapshot.isAvailable
+            let onWiFi = transition.snapshot.isOnWiFi
             Task { @MainActor [weak self] in
                 self?.handleNetworkPathChange(available: available, onWiFi: onWiFi)
             }
         }
-        pathMonitor.start(queue: pathMonitorQueue)
+        networkObserver = NetworkMonitorObserverToken(tokenID)
+        NetworkMonitor.shared.start()
     }
 
     func handleNetworkPathChange(available: Bool, onWiFi: Bool) {

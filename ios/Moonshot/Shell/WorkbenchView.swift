@@ -5,6 +5,8 @@ struct WorkbenchView: View {
   @EnvironmentObject private var magpie: MagpieStore
   @EnvironmentObject private var radar: RadarStore
   @EnvironmentObject private var center: TaskCenter
+  @EnvironmentObject private var machineLinks: MachineLinkStore
+  @EnvironmentObject private var terminalMonitor: TerminalTaskMonitor
   private var store: AppStore { center.focusedStore ?? catalog }
   @ObservedObject var router: MoonshotRouter
   @ObservedObject var profiles: ProfileStore
@@ -27,9 +29,14 @@ struct WorkbenchView: View {
 
   var body: some View {
     let board = Workbench(hosts: catalog.hosts, clients: profiles.clients, pins: pins,
-                          recents: profiles.recents.mapValues(\.connectedAt))
-    let bannerTerminal: UUID? = if connected == nil, case .terminal(let client)? = board.targets.first {
-      client.id
+                          recents: profiles.recents.mapValues(\.connectedAt),
+                          links: machineLinks.links)
+    let bannerTerminal: UUID? = if connected == nil {
+      switch board.entries.first {
+      case .terminal(let client): client.id
+      case .machine(let ai, let client) where shouldPreferTerminalBanner(ai: ai, terminal: client): client.id
+      default: nil
+      }
     } else {
       nil
     }
@@ -37,15 +44,15 @@ struct WorkbenchView: View {
       List {
         if let host = connected {
           activeHost(host)
-        } else if let target = board.targets.first {
-          resume(target)
+        } else if let entry = board.entries.first {
+          resume(entry)
         } else {
           onboarding
         }
 
         recentTerminalSessions(excluding: bannerTerminal)
 
-        if !catalog.hosts.isEmpty {
+        if !catalog.hosts.isEmpty || !profiles.clients.isEmpty {
           Section {
             Button { router.selectedTab = .tasks } label: {
               HStack(spacing: 10) {
@@ -183,10 +190,10 @@ struct WorkbenchView: View {
           .accessibilityIdentifier("workbench.magpie")
         }
 
-        if !board.targets.isEmpty {
+        if !board.entries.isEmpty {
           Section("我的主机") {
-            ForEach(board.targets) { target in
-              targetRow(target, board: board)
+            ForEach(board.entries) { entry in
+              entryRow(entry, board: board)
             }
           }
         }
@@ -269,11 +276,21 @@ struct WorkbenchView: View {
   }
 
   private var taskSummary: String {
-    guard !center.selected.isEmpty else { return "选择主机，集中处理审批和异常" }
+    let hasAI = !center.selected.isEmpty
+    let hasTerminal = !terminalMonitor.selected.isEmpty
+    guard hasAI || hasTerminal else { return "选择主机，集中处理审批和异常" }
+    let termWaiting = terminalMonitor.items.filter { $0.signal == .waiting }.count
+    let termRunning = terminalMonitor.items.filter { $0.signal == .running }.count
+    if !hasAI {
+      return "\(terminalMonitor.selected.count) 台终端监控 · \(termWaiting) 等待输入 · \(termRunning) 运行中"
+    }
     let rows = center.rows.filter(\.online)
     let online = center.selected.filter { center.online($0) }.count
-    let waiting = rows.filter { $0.scope == .attention }.count
+    let waiting = rows.filter { $0.scope == .attention }.count + termWaiting
     let failed = rows.filter { $0.scope == .failures }.count
+    if hasTerminal && terminalMonitor.items.count > 0 {
+      return "\(online)/\(center.selected.count) 在线 · \(waiting) 待处理 · \(failed) 异常 · \(terminalMonitor.items.count) 终端"
+    }
     return "\(online)/\(center.selected.count) 在线 · \(waiting) 待处理 · \(failed) 异常"
   }
 
@@ -336,20 +353,37 @@ struct WorkbenchView: View {
       .accessibilityHidden(true)
   }
 
+  private func shouldPreferTerminalBanner(ai: HostProfile, terminal: ClientProfile) -> Bool {
+    guard let termDate = profiles.recents[terminal.id]?.connectedAt else { return false }
+    guard let aiDate = ai.lastConnectedAt else { return true }
+    return termDate > aiDate
+  }
+
   @ViewBuilder
-  private func resume(_ target: WorkbenchTarget) -> some View {
-    if case .terminal(let client) = target {
-      let recent = profiles.recents[client.id]
-      MoonBanner(title: client.name,
-                 detail: terminalDetail(client),
-                 label: recent?.session == nil ? "打开终端" : "继续终端会话",
-                 icon: MoonshotTab.bluelander.iconName) {
-        router.open(client, session: recent?.session)
+  private func resume(_ entry: WorkbenchEntry) -> some View {
+    switch entry {
+    case .terminal(let client):
+      terminalResume(client)
+    case .ai(let host):
+      aiResume(.ai(host))
+    case .machine(let ai, let terminal):
+      if shouldPreferTerminalBanner(ai: ai, terminal: terminal) {
+        terminalResume(terminal)
+      } else {
+        aiResume(.ai(ai))
       }
-      .bannerRow()
-    } else {
-      aiResume(target)
     }
+  }
+
+  private func terminalResume(_ client: ClientProfile) -> some View {
+    let recent = profiles.recents[client.id]
+    return MoonBanner(title: client.name,
+                      detail: terminalDetail(client),
+                      label: recent?.session == nil ? "打开终端" : "继续终端会话",
+                      icon: MoonshotTab.bluelander.iconName) {
+      router.open(client, session: recent?.session)
+    }
+    .bannerRow()
   }
 
   private func aiResume(_ target: WorkbenchTarget) -> some View {
@@ -407,8 +441,192 @@ struct WorkbenchView: View {
     }
   }
 
-  private func targetRow(_ target: WorkbenchTarget, board: Workbench) -> some View {
-    let pinned = board.pinned.contains(target.id)
+  @ViewBuilder
+  private func entryRow(_ entry: WorkbenchEntry, board: Workbench) -> some View {
+    switch entry {
+    case let .machine(ai, terminal):
+      machineRow(ai: ai, terminal: terminal, entry: entry, board: board)
+    case .ai(let host):
+      targetRow(.ai(host), entry: entry, board: board)
+        .contextMenu {
+          let unlinkedTerminals = profiles.clients.filter { machineLinks.linkedAIHostID(for: $0.id) == nil }
+          let suggested = machineLinks.suggestedTerminal(for: host, among: profiles.clients)
+          if !unlinkedTerminals.isEmpty {
+            Menu {
+              ForEach(unlinkedTerminals) { client in
+                Button {
+                  machineLinks.link(aiHostID: host.id, terminalID: client.id)
+                  Haptics.notify(.success)
+                } label: {
+                  if client.id == suggested?.id {
+                    Label("\(client.name)（推荐）", systemImage: "sparkles")
+                  } else {
+                    Label(client.name, systemImage: "terminal")
+                  }
+                }
+              }
+            } label: {
+              Label("关联终端主机…", systemImage: "link")
+            }
+          }
+        }
+    case .terminal(let client):
+      targetRow(.terminal(client), entry: entry, board: board)
+        .contextMenu {
+          let unlinkedAI = catalog.hosts.filter { machineLinks.linkedTerminalID(for: $0.id) == nil }
+          if !unlinkedAI.isEmpty {
+            Menu {
+              ForEach(unlinkedAI) { host in
+                let isMatch = machineLinks.suggestedTerminal(for: host, among: profiles.clients)?.id == client.id
+                Button {
+                  machineLinks.link(aiHostID: host.id, terminalID: client.id)
+                  Haptics.notify(.success)
+                } label: {
+                  if isMatch {
+                    Label("\(host.name)（推荐）", systemImage: "sparkles")
+                  } else {
+                    Label(host.name, systemImage: "bubble.left.and.bubble.right")
+                  }
+                }
+              }
+            } label: {
+              Label("关联 AI 主机…", systemImage: "link")
+            }
+          }
+        }
+    }
+  }
+
+  private func machineRow(ai: HostProfile, terminal: ClientProfile, entry: WorkbenchEntry, board: Workbench) -> some View {
+    let pinned = board.pinnedEntries.contains(entry.id)
+    let aiOnline = center.online(ai.id) || connected?.id == ai.id
+    let termLive = profiles.live.contains(terminal.id)
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 3) {
+        HStack(spacing: 10) {
+          Image(systemName: "desktopcomputer")
+            .font(.subheadline.weight(.medium))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(MoonshotTab.hub.accentColor)
+            .frame(width: 32, height: 32)
+            .background(MoonshotTab.hub.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
+
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+              Text(ai.name).font(.subheadline.weight(.medium)).lineLimit(1)
+              if aiOnline || termLive {
+                Circle()
+                  .fill(Color.green)
+                  .frame(width: 6, height: 6)
+                  .accessibilityHidden(true)
+              }
+            }
+            Text(machineDetail(ai: ai, terminal: terminal))
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .lineLimit(2)
+          }
+          .privacySensitive()
+          Spacer(minLength: 0)
+        }
+
+        Button {
+          pins = board.togglingEntry(entry)
+          Haptics.selection()
+        } label: {
+          Image(systemName: pinned ? "pin.fill" : "pin")
+            .foregroundStyle(pinned ? MoonshotTab.hub.accentColor : Color.secondary)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(pinned ? "取消置顶" : "置顶")\(ai.name)")
+        .buttonStyle(.borderless)
+      }
+
+      HStack(spacing: 8) {
+        Button {
+          router.open(ai)
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: MoonshotTab.redlander.iconName)
+              .font(.caption2.weight(.semibold))
+            Text("AI 会话")
+              .font(.caption.weight(.semibold))
+          }
+          .foregroundStyle(MoonshotTab.redlander.accentColor)
+          .padding(.horizontal, 11)
+          .padding(.vertical, 6)
+          .background(MoonshotTab.redlander.accentColor.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("workbench.machine.ai.\(ai.id)")
+
+        Button {
+          router.open(terminal, session: profiles.recents[terminal.id]?.session)
+        } label: {
+          HStack(spacing: 5) {
+            Image(systemName: MoonshotTab.bluelander.iconName)
+              .font(.caption2.weight(.semibold))
+            Text("终端")
+              .font(.caption.weight(.semibold))
+          }
+          .foregroundStyle(MoonshotTab.bluelander.accentColor)
+          .padding(.horizontal, 11)
+          .padding(.vertical, 6)
+          .background(MoonshotTab.bluelander.accentColor.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("workbench.machine.terminal.\(terminal.id)")
+
+        Spacer(minLength: 0)
+      }
+      .padding(.leading, 42)
+    }
+    .padding(.vertical, 3)
+    .alignmentGuide(.listRowSeparatorLeading) { _ in 42 }
+    .accessibilityIdentifier("workbench.machine.\(ai.id)")
+    .contextMenu {
+      Button { router.open(ai) } label: {
+        Label("打开 AI 会话", systemImage: MoonshotTab.redlander.iconName)
+      }
+      Button { router.open(terminal, session: profiles.recents[terminal.id]?.session) } label: {
+        Label("打开终端", systemImage: MoonshotTab.bluelander.iconName)
+      }
+      Divider()
+      Button(role: .destructive) {
+        machineLinks.unlink(aiHostID: ai.id)
+        Haptics.selection()
+      } label: {
+        Label("解除终端关联", systemImage: "minus.circle")
+      }
+    }
+  }
+
+  private func machineDetail(ai: HostProfile, terminal: ClientProfile) -> String {
+    let aiPart: String
+    if center.online(ai.id) || connected?.id == ai.id {
+      aiPart = "AI 在线"
+    } else if let date = ai.lastConnectedAt {
+      aiPart = "AI \(Workbench.relative(date))"
+    } else {
+      aiPart = "AI \(ai.user)"
+    }
+
+    let termLive = profiles.live.contains(terminal.id)
+    let termRecent = profiles.recents[terminal.id]
+    let termStatus = Workbench.terminalStatus(live: termLive, recent: termRecent)
+    var parts = [aiPart, "终端\(termStatus)"]
+    if let sessionName = termRecent?.session?.name, !sessionName.isEmpty {
+      parts.append(sessionName)
+    } else if let count = terminalCounts[terminal.id] {
+      parts.append(count < 0 ? "无法连接" : "\(count) 会话")
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  private func targetRow(_ target: WorkbenchTarget, entry: WorkbenchEntry, board: Workbench) -> some View {
+    let pinned = board.pinnedEntries.contains(entry.id)
     return HStack(spacing: 3) {
       Button { open(target) } label: {
         HStack(spacing: 10) {
@@ -426,7 +644,7 @@ struct WorkbenchView: View {
       .buttonStyle(.plain)
 
       Button {
-        pins = board.toggling(target)
+        pins = board.togglingEntry(entry)
         Haptics.selection()
       } label: {
         Image(systemName: pinned ? "pin.fill" : "pin")
