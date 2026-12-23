@@ -326,8 +326,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     [status, transportBadge, latency].forEach(bar.addArrangedSubview)
     bar.alignment = .center
     bar.spacing = 10
+    bar.backgroundColor = Self.surface.withAlphaComponent(0.92)
     bar.isLayoutMarginsRelativeArrangement = true
-    bar.directionalLayoutMargins = .init(top: 5, leading: 7, bottom: 5, trailing: 7)
+    bar.directionalLayoutMargins = .init(top: 5, leading: 12, bottom: 6, trailing: 12)
     bar.isUserInteractionEnabled = true
     bar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleStatusBarTap)))
     status.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -336,15 +337,23 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     latency.setContentCompressionResistancePriority(.required, for: .horizontal)
     web.shortcutBar.isHidden = true
     web.typingKeyboard.isHidden = true
-    let stack = UIStackView(arrangedSubviews: [bar, viewport!, web.shortcutBar, web.typingKeyboard])
+    // Keep statusBar out of the vertical stack as a floating top overlay so showing
+    // disconnected/reconnecting banners NEVER shrinks the terminal viewport height or
+    // triggers a rows-6 -> rows double SIGWINCH full-history redraw on resume reconnect.
+    let stack = UIStackView(arrangedSubviews: [viewport!, web.shortcutBar, web.typingKeyboard])
     stack.axis = .vertical
     view.addSubview(stack)
     stack.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(bar)
+    bar.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       stack.topAnchor.constraint(equalTo: view.topAnchor),
       stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+      bar.topAnchor.constraint(equalTo: view.topAnchor),
+      bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
     ])
     shortcuts = ShortcutDrawer(in: viewport, accent: accent, leave: leave, openAI: openAI,
                                reconnect: { [weak self] in self?.manualReconnect() },
@@ -828,6 +837,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
     displayDeadline?.invalidate()
     displayDeadline = nil
     _ = displayPump?.setPaused(true)
+    if webPageLoaded {
+      web.evaluateJavaScript("window.setTerminalLayoutPaused?.(true)", completionHandler: nil)
+    }
     // Flush any coalesced reading with its original deadline before suspension.
     if !completed { refreshStatus(immediately: true) }
   }
@@ -835,6 +847,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   @objc private func resumeStatus() {
     guard active, backgrounded else { return }
     backgrounded = false
+    if webPageLoaded {
+      web.evaluateJavaScript("window.setTerminalLayoutPaused?.(false)", completionHandler: nil)
+    }
     if completed {
       scheduleRecovery()
       return
@@ -1531,6 +1546,8 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   }
   func stop() {
     active = false
+    pendingResizeAfterAppear?.cancel()
+    pendingResizeAfterAppear = nil
     navigationStatus?.stopped()
     retryTask?.cancel()
     resumeCheck?.cancel()

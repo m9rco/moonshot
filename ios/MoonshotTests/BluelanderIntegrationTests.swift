@@ -157,4 +157,37 @@ final class BluelanderIntegrationTests: XCTestCase {
       XCTFail("Expected active terminal session route")
     }
   }
+
+  func testShowingReconnectStatusBarNeverShrinksTerminalViewport() {
+    let status = TerminalNavigationStatus()
+    let screen = Screen(client: ClientProfile(name: "DevHost"), session: RemoteSession(id: 1, name: "main"), navigationStatus: status)
+    defer { screen.stop() }
+    screen.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+    screen.view.layoutIfNeeded()
+
+    func find(_ root: UIView, id: String) -> UIView? {
+      if root.accessibilityIdentifier == id { return root }
+      for child in root.subviews {
+        if let found = find(child, id: id) { return found }
+      }
+      return nil
+    }
+
+    guard let viewport = find(screen.view, id: "terminal.viewport"),
+          let statusLabel = find(screen.view, id: "terminal.connection"),
+          let statusBar = statusLabel.superview
+    else {
+      XCTFail("Expected terminal viewport and status bar")
+      return
+    }
+
+    XCTAssertTrue(statusBar.isHidden)
+    let hiddenHeight = viewport.frame.height
+    XCTAssertEqual(hiddenHeight, 852, accuracy: 1.0)
+
+    statusBar.isHidden = false
+    screen.view.setNeedsLayout()
+    screen.view.layoutIfNeeded()
+    XCTAssertEqual(viewport.frame.height, hiddenHeight, accuracy: 0.5)
+  }
 }

@@ -163,6 +163,7 @@ function trackKeyboardCursor(enabled) {
 }
 
 let clearPaneRedrawCover = () => {};
+let holdReconnectCover = () => {};
 // tmux can erase a pane with SU (scroll up the entire scrolling region),
 // then send its replacement in a later SSH packet. Keep the painted rows
 // visible across that gap. xterm still processes input and output normally.
@@ -184,6 +185,19 @@ function guardPaneRedraw(screen) {
     clearTimeout(timer);
   }
   clearPaneRedrawCover = uncover;
+  holdReconnectCover = () => {
+    uncover();
+    heldTop = 0;
+    heldBottom = term.rows;
+    const prior = populated();
+    if (prior < 1) return;
+    minimumRows = Math.max(1, Math.ceil(prior / 2));
+    cover = rows.cloneNode(true);
+    cover.classList.add('terminal-redraw');
+    cover.inert = true;
+    screen.appendChild(cover);
+    timer = setTimeout(uncover, 350);
+  };
   function resetMargins() { top = 0; bottom = term.rows; }
   term.onResize(resetMargins);
   term.parser.registerEscHandler({final: 'c'}, () => { resetMargins(); return false; });
@@ -295,6 +309,9 @@ window.prepareReconnect = (id, paging) => {
   resetOnNextOutput = true;
   resetInput();
   clearPaneRedrawCover();
+  if (typeof window.setTerminalLayoutPaused === 'function') {
+    window.setTerminalLayoutPaused(false);
+  }
   if (terminalReady && typeof window.reportGrid === 'function') {
     window.reportGrid();
   }
@@ -305,7 +322,7 @@ window.display = async encoded => {
   if (!text.length) return;
   if (resetOnNextOutput) {
     resetOnNextOutput = false;
-    clearPaneRedrawCover();
+    holdReconnectCover();
     term.reset();
   }
   await new Promise(done => term.write(text, done));
