@@ -236,17 +236,22 @@ const ready = document.fonts.load('14px "Terminal Symbols"', '\ue0b0')
     const grid = area.querySelector('.xterm-screen');
     guardPaneRedraw(grid);
     let measured = false;
+    let layoutPaused = false;
     function fitGrid() {
       // FitAddon's fit() explicitly clears every painted row before resize.
       // The DOM renderer can reuse existing row elements when resized directly.
-      if (!area.clientWidth || !area.clientHeight) return;
+      if (layoutPaused || !area.clientWidth || !area.clientHeight) return;
       const size = fit.proposeDimensions();
       if (!size || !Number.isFinite(size.cols) || !Number.isFinite(size.rows)) return;
       if (term.cols !== size.cols || term.rows !== size.rows) term.resize(size.cols, size.rows);
       else if (!measured) bridge.postMessage({cols: term.cols, rows: term.rows});
       measured = true;
     }
+    window.setTerminalLayoutPaused = paused => {
+      layoutPaused = !!paused;
+    };
     window.refreshTerminal = () => {
+      if (layoutPaused) return;
       clearPaneRedrawCover();
       fitGrid();
       if (term.rows > 0) term.refresh(0, term.rows - 1);
@@ -257,6 +262,7 @@ const ready = document.fonts.load('14px "Terminal Symbols"', '\ue0b0')
     };
     fitGrid();
     const layout = new ResizeObserver(() => {
+      if (layoutPaused) return;
       fitGrid();
       const {width, height} = area.getBoundingClientRect();
       const cells = grid.getBoundingClientRect();

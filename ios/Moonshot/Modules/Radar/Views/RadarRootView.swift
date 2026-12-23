@@ -105,6 +105,7 @@ struct RadarRootView: View {
                 description: Text("AI 视野复用 Magpie 的 mTLS 证书与密钥。请先在「Magpie」标签页连接网关。")
             )
             .listRowBackground(Color.clear)
+            Section("思维工具") { RadarRazorGuideLink() }
         }
         .listStyle(.insetGrouped)
     }
@@ -169,6 +170,10 @@ struct RadarRootView: View {
 
                 heroSection(edition)
 
+                if effectiveMode == .situation || edition.situation == nil {
+                    RadarClassroomSection(edition: edition)
+                }
+
                 if effectiveMode == .situation, let situation = edition.situation {
                     RadarSituationRoomSections(
                         edition: edition,
@@ -209,7 +214,7 @@ struct RadarRootView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("尚未生成任何期次")
                             .font(.subheadline.weight(.semibold))
-                        Text("点击下方按钮立即抓取 AIHOT、Hacker News、GitHub 热榜与前沿论文，并使用 workbuddy/hy4flash-free 生成每栏目 10 篇深度简报与 AI 局势研判。")
+                        Text("按你的信源和关注方向生成简报。先看趋势，再从本期文章里选一堂课，跟着例子动手验证。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Button {
@@ -223,6 +228,7 @@ struct RadarRootView: View {
                     }
                     .padding(.vertical, 6)
                 }
+                Section("思维工具") { RadarRazorGuideLink() }
             }
         }
         .listStyle(.insetGrouped)
@@ -613,7 +619,7 @@ struct RadarRootView: View {
                         .foregroundStyle(.green)
                 }
                 Spacer(minLength: 0)
-                if store.deepDives[item.id] != nil {
+                if store.deepDives[item] != nil {
                     Text("已深挖")
                         .foregroundStyle(.purple)
                 }

@@ -31,6 +31,7 @@ enum TerminalRoute: Hashable {
   static func stack(_ client: ClientProfile, session: RemoteSession? = nil) -> [TerminalRoute] {
     guard let session else { return [.client(client)] }
     var row = session
+    row.activity = nil
     row.activitySample = nil
     return [.client(client), .session(client, row)]
   }
@@ -76,6 +77,23 @@ final class MoonshotRouter: ObservableObject {
   }
 
   func open(_ client: ClientProfile, session: RemoteSession? = nil) {
+    // Reuse an already-live terminal screen for the exact same host & session
+    // instead of replacing `terminalRoutes` (which tears down the WKWebView and
+    // forces a fresh `tmux attach` replay from scratch).
+    if let session,
+       case let .session(activeClient, activeSession)? = terminalRoutes.last,
+       activeClient.id == client.id,
+       activeSession?.id == session.id {
+      selectedTab = .bluelander
+      return
+    }
+    if session == nil,
+       case let .client(activeClient)? = terminalRoutes.last,
+       terminalRoutes.count == 1,
+       activeClient.id == client.id {
+      selectedTab = .bluelander
+      return
+    }
     terminalRoutes = TerminalRoute.stack(client, session: session)
     selectedTab = .bluelander
   }

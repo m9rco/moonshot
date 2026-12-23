@@ -135,4 +135,26 @@ final class BluelanderIntegrationTests: XCTestCase {
     XCTAssertEqual(router.terminalRoutes.last, .session(client, created))
     XCTAssertNil(router.bannerMessage)
   }
+
+  func testReopeningActiveTerminalSessionPreservesRouteWithoutRecreatingScreen() {
+    let router = MoonshotRouter()
+    let client = ClientProfile(name: "DevHost")
+    let initial = RemoteSession(id: 42, name: "codex", activity: "running", activitySample: "step 1")
+    router.open(client, session: initial)
+    let firstStack = router.terminalRoutes
+    router.selectedTab = .hub
+
+    // Reopening the exact same session with updated live metadata must keep the exact
+    // existing route stack so SwiftUI does not tear down the live WKWebView & replay tmux.
+    let updated = RemoteSession(id: 42, name: "codex", activity: "waiting", activitySample: "confirm?")
+    router.open(client, session: updated)
+    XCTAssertEqual(router.selectedTab, .bluelander)
+    XCTAssertEqual(router.terminalRoutes, firstStack)
+    if case let .session(_, stored)? = router.terminalRoutes.last {
+      XCTAssertNil(stored?.activity)
+      XCTAssertNil(stored?.activitySample)
+    } else {
+      XCTFail("Expected active terminal session route")
+    }
+  }
 }

@@ -36,9 +36,9 @@ struct RadarItemDetailView: View {
 
     var body: some View {
         let current = item
-        let deepDive = store.deepDives[current.id]
-        let isDeepLoading = store.loadingDeepDiveIDs.contains(current.id)
-        let deepError = store.deepDiveErrors[current.id]
+        let deepDive = store.deepDives[current]
+        let isDeepLoading = store.loadingDeepDives.contains(current)
+        let deepError = store.deepDiveErrors[current]
 
         List {
             // 1. Header & Core Takeaway
@@ -102,7 +102,7 @@ struct RadarItemDetailView: View {
 
                     if !current.takeaway.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Label("一句话嚼碎结论", systemImage: "sparkles")
+                            Label("一句话看懂", systemImage: "sparkles")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(accent)
                             Text(current.takeaway)
@@ -188,9 +188,16 @@ struct RadarItemDetailView: View {
             // 6. On-Demand Live Source Fetch & AI Deep-Dive
             Section {
                 if let dd = deepDive {
+                    if let lesson = dd.lesson {
+                        NavigationLink {
+                            RadarLessonView(lesson: lesson, model: dd.modelUsed)
+                        } label: {
+                            RadarLessonLabel(lesson: lesson)
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
-                            Label(dd.fetchedSource ? "已抓取原文实时深挖" : "AI 延伸深度拆解", systemImage: "brain.head.profile")
+                            Label(dd.fetchedSource ? "基于抓取资料" : "仅基于简报", systemImage: "brain.head.profile")
                                 .font(.caption.weight(.bold))
                                 .foregroundStyle(.purple)
                             Spacer()
@@ -231,12 +238,15 @@ struct RadarItemDetailView: View {
                             bulletBlock(title: "延伸思考", items: dd.followUpQuestions, tint: .secondary, icon: "questionmark.circle")
                         }
 
+                        if let deepError, !deepError.isEmpty {
+                            Text(deepError).font(.caption).foregroundStyle(.red)
+                        }
                         HStack {
                             Spacer()
                             Button {
                                 Task { await store.loadDeepDive(for: current, using: magpie, force: true) }
                             } label: {
-                                Label("重新深挖", systemImage: "arrow.clockwise")
+                                Label(isDeepLoading ? "正在深挖…" : "重新深挖", systemImage: "arrow.clockwise")
                                     .font(.caption.weight(.medium))
                             }
                             .buttonStyle(.bordered)
@@ -259,9 +269,9 @@ struct RadarItemDetailView: View {
                                     Image(systemName: "wand.and.stars")
                                         .foregroundStyle(.purple)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("抓取原文 / README · AI 再深挖")
+                                        Text("AI 深挖 · 讲透这篇文章")
                                             .font(.subheadline.weight(.semibold))
-                                        Text("实时拉取正文与项目文档，输出架构原理、优缺点与落地建议")
+                                        Text("尝试读取原文，结合例子、反例和自测讲解关键概念")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }

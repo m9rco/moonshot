@@ -261,6 +261,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   private var active = true
   private var dimensions: (UInt16, UInt16)?
   private var sentDimensions: (UInt16, UInt16)?
+  private var screenVisible = false
+  private var barsTransitioning = false
+  private var pendingResizeAfterAppear: DispatchWorkItem?
   init(
     client: ClientProfile, session: RemoteSession?,
     navigationStatus: TerminalNavigationStatus? = nil, leave: (() -> Void)? = nil,
@@ -700,6 +703,10 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    screenVisible = true
+    barsTransitioning = true
+    pendingResizeAfterAppear?.cancel()
+    pendingResizeAfterAppear = nil
     // SwiftUI keeps a popped NavigationStack destination's status-bar
     // preference, so the window root owns it and the visible terminal toggles it.
     RootHostingController.shared?.setStatusBarHidden(true)
@@ -708,8 +715,24 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // Suppress ResizeObserver / PTY SIGWINCH while leaving the terminal tab so
+    // unhiding the tab bar and nav bar never sends a shrink->grow resize bounce
+    // that makes tmux/TUI apps redraw their entire screen on return.
+    screenVisible = false
+    barsTransitioning = true
+    pendingResizeAfterAppear?.cancel()
+    pendingResizeAfterAppear = nil
+    if webPageLoaded {
+      web.evaluateJavaScript("window.setTerminalLayoutPaused?.(true)", completionHandler: nil)
+    }
     RootHostingController.shared?.setStatusBarHidden(false)
     setBarsHidden(false, animated: animated)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    screenVisible = false
+    barsTransitioning = false
   }
 
   // On iOS 18+ the terminal owns the tab bar's visibility through UIKit so it slides out and back in
@@ -729,7 +752,18 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    screenVisible = true
+    barsTransitioning = false
     startIslandIfAvailable()
+    if webPageLoaded {
+      web.evaluateJavaScript("window.setTerminalLayoutPaused?.(false); window.refreshTerminal?.()", completionHandler: nil)
+    }
+    let settle = DispatchWorkItem { [weak self] in
+      guard let self, self.screenVisible, !self.barsTransitioning else { return }
+      self.resize()
+    }
+    pendingResizeAfterAppear = settle
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: settle)
   }
 
   private func startIslandIfAvailable() {
@@ -1280,6 +1314,9 @@ final class Screen: UIViewController, WKScriptMessageHandler, WKNavigationDelega
   private func resize() {
     guard let (c, r) = dimensions,
           ready || (activityState.phase == .attaching && sentDimensions == nil) else { return }
+    // Allow initial grid measurement during first attach; suppress transient
+    // resize events while offscreen or animating tab/nav bar visibility.
+    guard (screenVisible && !barsTransitioning) || sentDimensions == nil else { return }
     if let sentDimensions, sentDimensions == (c, r) { return }
     sentDimensions = (c, r)
     send(

@@ -123,8 +123,31 @@ actor MagpieClient {
         return res.data
     }
 
-    func refreshQuotas(profile: MagpieGatewayProfile, apiKey: String) async throws -> [MagpieQuotaEntry] {
-        let _: MagpieQuotaListResponse = try await request(
+    func refreshProviderQuota(
+        profile: MagpieGatewayProfile,
+        apiKey: String,
+        provider: String
+    ) async throws -> [MagpieQuotaEntry] {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=?+#")
+        let encoded = provider.addingPercentEncoding(withAllowedCharacters: allowed) ?? provider
+        let res: MagpieQuotaListResponse = try await request(
+            profile: profile,
+            apiKey: apiKey,
+            method: "POST",
+            path: "/v1/magpie/quotas/refresh?provider=\(encoded)",
+            body: EmptyBody(),
+            timeout: 30
+        )
+        return res.data
+    }
+
+    func refreshQuotas(
+        profile: MagpieGatewayProfile,
+        apiKey: String,
+        deferredProviders: [String] = []
+    ) async throws -> [MagpieQuotaEntry] {
+        let initial: MagpieQuotaListResponse = try await request(
             profile: profile,
             apiKey: apiKey,
             method: "POST",
@@ -132,6 +155,29 @@ actor MagpieClient {
             body: EmptyBody(),
             timeout: 30
         )
+        // Magpie's global `/quotas/refresh` skips `readWhenAsked`/`readDeferred`
+        // providers (such as Antigravity `sg/agy-tui`); probe them explicitly by
+        // `?provider=` so their snapshots never stay days out of date.
+        let targets = Array(
+            Set(
+                deferredProviders + initial.data
+                    .filter(\.needsTargetedRefresh)
+                    .map(\.provider)
+            )
+        ).filter { !$0.isEmpty }
+        if !targets.isEmpty {
+            await withTaskGroup(of: Void.self) { group in
+                for provider in targets {
+                    group.addTask { [self] in
+                        _ = try? await self.refreshProviderQuota(
+                            profile: profile,
+                            apiKey: apiKey,
+                            provider: provider
+                        )
+                    }
+                }
+            }
+        }
         return try await fetchQuotas(profile: profile, apiKey: apiKey, keptOnly: false)
     }
 

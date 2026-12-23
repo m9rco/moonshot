@@ -273,36 +273,66 @@ final class MagpieStore: ObservableObject {
                 persistProfiles()
             }
             await syncScheduledResetReminders()
-            refreshLiveQuotasIfStale(profile: profile, key: key, keptCount: quotas.count)
+            refreshLiveQuotasIfStale(profile: profile, key: key, keptQuotas: quotas)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    /// `kept=1` only returns what the gateway still holds in memory. After a
-    /// gateway restart that cache is empty (remote/SG cards included), so pull a
-    /// live read in the background whenever the kept view shrank or is old.
+    /// `kept=1` only returns what the gateway still holds in memory, and `readWhenAsked`
+    /// providers (such as Antigravity) stay `readDeferred` until queried by `?provider=`.
+    /// Pull a live read in the background whenever the kept view shrank, is old, or holds stale/deferred cards.
     private var lastLiveQuotaFetch: [UUID: Date] = [:]
     private var liveQuotaTask: Task<Void, Never>?
 
-    private func refreshLiveQuotasIfStale(profile: MagpieGatewayProfile, key: String, keptCount: Int) {
+    private func refreshLiveQuotasIfStale(profile: MagpieGatewayProfile, key: String, keptQuotas: [MagpieQuotaEntry]) {
+        let keptCount = keptQuotas.count
         let last = lastLiveQuotaFetch[profile.id]
         let stale = last.map { Date().timeIntervalSince($0) > 10 * 60 } ?? true
         let shrank = keptCount < maxKnownQuotaCount[profile.id, default: 0]
-        guard (stale || shrank), liveQuotaTask == nil else { return }
+        let deferredProviders = Array(
+            Set(keptQuotas.filter { $0.needsTargetedRefresh || $0.isStaleReading() }.map(\.provider))
+        )
+        let hasStaleDeferred = keptQuotas.contains { $0.isStaleReading(maxAge: 20 * 60) }
+        guard (stale || shrank || hasStaleDeferred), liveQuotaTask == nil else { return }
         liveQuotaTask = Task { [weak self] in
             defer { self?.liveQuotaTask = nil }
             guard let self else { return }
-            guard let live = try? await self.client.refreshQuotas(profile: profile, apiKey: key) else { return }
+            guard let live = try? await self.client.refreshQuotas(
+                profile: profile,
+                apiKey: key,
+                deferredProviders: deferredProviders
+            ) else { return }
             guard self.activeProfileID == profile.id else { return }
             self.lastLiveQuotaFetch[profile.id] = Date()
             self.maxKnownQuotaCount[profile.id] = max(self.maxKnownQuotaCount[profile.id, default: 0], live.count)
-            if !live.isEmpty { self.snapshot.quotas = live }
+            if !live.isEmpty {
+                self.snapshot.quotas = live
+                await self.syncScheduledResetReminders()
+            }
         }
         maxKnownQuotaCount[profile.id] = max(maxKnownQuotaCount[profile.id, default: 0], keptCount)
     }
 
     private var maxKnownQuotaCount: [UUID: Int] = [:]
+
+    func refreshQuotaProvider(_ provider: String) async {
+        guard let (profile, key) = try? credentials() else { return }
+        isRefreshingQuotas = true
+        defer { isRefreshingQuotas = false }
+        do {
+            _ = try await client.refreshProviderQuota(profile: profile, apiKey: key, provider: provider)
+            snapshot.quotas = try await client.fetchQuotas(profile: profile, apiKey: key, keptOnly: false)
+            snapshot.updatedAt = Date()
+            lastLiveQuotaFetch[profile.id] = Date()
+            await syncScheduledResetReminders()
+            actionNotice = "额度已实时刷新"
+            Haptics.notify(.success)
+        } catch {
+            errorMessage = error.localizedDescription
+            Haptics.notify(.error)
+        }
+    }
 
     func changePeriod(_ newPeriod: MagpieUsagePeriod) async {
         guard period != newPeriod else { return }
@@ -325,10 +355,19 @@ final class MagpieStore: ObservableObject {
         guard let (profile, key) = try? credentials() else { return }
         isRefreshingQuotas = true
         defer { isRefreshingQuotas = false }
+        let deferred = Array(
+            Set(snapshot.quotas.filter { $0.needsTargetedRefresh || $0.isStaleReading() }.map(\.provider))
+        )
         do {
-            snapshot.quotas = try await client.refreshQuotas(profile: profile, apiKey: key)
+            snapshot.quotas = try await client.refreshQuotas(
+                profile: profile,
+                apiKey: key,
+                deferredProviders: deferred
+            )
             snapshot.accounts = (try? await client.fetchAccounts(profile: profile, apiKey: key)) ?? snapshot.accounts
             snapshot.updatedAt = Date()
+            lastLiveQuotaFetch[profile.id] = Date()
+            await syncScheduledResetReminders()
             actionNotice = "额度已刷新"
             Haptics.notify(.success)
         } catch {

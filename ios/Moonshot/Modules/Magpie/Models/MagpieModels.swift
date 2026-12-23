@@ -290,9 +290,21 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
     let error: String?
     let lastServedAt: String?
     let last: Bool?
+    let readDeferred: Bool?
+    let readWhenAsked: Bool?
 
     var id: String {
         pin ?? "\(provider)/\(user ?? label ?? name)"
+    }
+
+    var needsTargetedRefresh: Bool {
+        readDeferred == true || readWhenAsked == true
+    }
+
+    func isStaleReading(referenceDate: Date = Date(), maxAge: TimeInterval = 6 * 3600) -> Bool {
+        if readDeferred == true { return true }
+        guard let ts = freshnessTimestamp, let date = MagpieISOParser.parse(ts) else { return false }
+        return referenceDate.timeIntervalSince(date) > maxAge
     }
 
     var hasLiveQuota: Bool {
@@ -402,8 +414,13 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         case let .creditPool(primary, _):
             return primary.effectiveRemainingPct.map { Int($0.rounded()) }
         case let .pooled(pools):
-            // Prefer the highest available pool's primary meter so multi-pool accounts reflect usable headroom.
-            let poolPcts = pools.compactMap { $0.meters.first?.effectiveRemainingPct }
+            // Each pool's usable headroom is capped by its tightest active window (e.g. min(5h, 7d)),
+            // then pick the highest usable pool across the account.
+            let poolPcts = pools.compactMap { pool -> Double? in
+                let active = pool.meters.filter { !$0.isUnactivated }
+                let source = active.isEmpty ? pool.meters : active
+                return source.compactMap(\.effectiveRemainingPct).min()
+            }
             guard let best = poolPcts.max() else { return nil }
             return Int(best.rounded())
         case let .flat(primary, _):
@@ -451,7 +468,7 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case provider, name, kind, user, label, plan, pin, from, asOf, readAt, balance, currency, windows, error, lastServedAt, last
+        case provider, name, kind, user, label, plan, pin, from, asOf, readAt, balance, currency, windows, error, lastServedAt, last, readDeferred, readWhenAsked
     }
 
     init(
@@ -470,7 +487,9 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         windows: [MagpieQuotaWindow] = [],
         error: String? = nil,
         lastServedAt: String? = nil,
-        last: Bool? = nil
+        last: Bool? = nil,
+        readDeferred: Bool? = nil,
+        readWhenAsked: Bool? = nil
     ) {
         self.provider = provider
         self.name = name
@@ -488,6 +507,8 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         self.error = error
         self.lastServedAt = lastServedAt
         self.last = last
+        self.readDeferred = readDeferred
+        self.readWhenAsked = readWhenAsked
     }
 
     init(from decoder: Decoder) throws {
@@ -508,6 +529,8 @@ struct MagpieQuotaEntry: Identifiable, Decodable, Equatable {
         error = try? c.decode(String.self, forKey: .error)
         lastServedAt = try? c.decode(String.self, forKey: .lastServedAt)
         last = try? c.decode(Bool.self, forKey: .last)
+        readDeferred = try? c.decode(Bool.self, forKey: .readDeferred)
+        readWhenAsked = try? c.decode(Bool.self, forKey: .readWhenAsked)
     }
 }
 
@@ -538,8 +561,27 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
     let aside: Bool?
     let notReadSince: String?
     let runsOutAt: String?
+    let runsOut: Double?
+    let outlasts: Double?
 
     var id: String { "\(name)-\(resetsAt ?? "")-\(aside == true ? "a" : "m")" }
+
+    /// True when the gateway reports this rolling window has not been triggered or read since last reset.
+    var isUnactivated: Bool {
+        notReadSince != nil && (resetsAt ?? "").isEmpty && (used ?? 0) <= 0.01
+    }
+
+    /// Credits that will actually expire at `resetsAt`, excluding `outlasts` non-expiring bonus credits.
+    var expiringCreditsRemaining: Double? {
+        guard let limit, limit > 0, let usedAmount = amount,
+              (unit ?? "").lowercased().contains("credit")
+        else { return nil }
+        let totalRem = max(0, limit - usedAmount)
+        if let outlasts, outlasts > 0 {
+            return max(0, totalRem - outlasts)
+        }
+        return totalRem
+    }
 
     var effectiveRemainingPct: Double? {
         if let remaining { return min(max(remaining, 0), 100) }
@@ -570,7 +612,8 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
     }
 
     /// Structured reset & burn-down pace calculation for upcoming windows.
-    func resetPace(referenceDate: Date = Date()) -> MagpieResetPace? {
+    /// Pass `cappedRemainingPct` when a shorter window (e.g. 5h) is constrained by a tighter longer window (e.g. 7d).
+    func resetPace(referenceDate: Date = Date(), cappedRemainingPct: Double? = nil) -> MagpieResetPace? {
         guard let rawReset = resetsAt, !rawReset.isEmpty,
               let resetDate = MagpieISOParser.parse(rawReset)
         else { return nil }
@@ -578,17 +621,24 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
         let secondsLeft = resetDate.timeIntervalSince(referenceDate)
         guard secondsLeft > 0 else { return nil }
 
-        let remPct = effectiveRemainingPct ?? (remainingFraction * 100.0)
+        let rawRemPct: Double
+        if let expRem = expiringCreditsRemaining, let limit, limit > 0, let outlasts, outlasts > 0 {
+            let expLimit = max(1, limit - outlasts)
+            rawRemPct = min(max((expRem / expLimit) * 100.0, 0), 100)
+        } else {
+            rawRemPct = effectiveRemainingPct ?? (remainingFraction * 100.0)
+        }
+        let remPct = cappedRemainingPct.map { min(rawRemPct, max(0, $0)) } ?? rawRemPct
         let remFrac = min(max(remPct / 100.0, 0), 1)
         let cycleSeconds = inferredWindowSeconds
         let timeRemFrac: Double? = cycleSeconds.map { min(max(secondsLeft / $0, 0), 1) }
         let surplus: Double? = timeRemFrac.map { remFrac - $0 }
 
+        let isShortWindow = (cycleSeconds ?? 7 * 86400) <= 24 * 3600
         let urgency: MagpieResetUrgency
         if remPct <= 5.0 {
             urgency = .depleted
         } else {
-            let isShortWindow = (cycleSeconds ?? 7 * 86400) <= 24 * 3600
             let nearReset = isShortWindow ? (secondsLeft <= 2.5 * 3600) : (secondsLeft <= 48 * 3600)
             let highSurplus = (surplus ?? 0) >= 0.22
             let moderateSurplus = (surplus ?? 0) >= 0.10
@@ -605,34 +655,49 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
             }
         }
 
-        // Actionable burn target (per hour for <= 24h left, per day otherwise)
+        // Actionable burn target (per hour for <= 24h left, per day otherwise).
+        // For credit pools with `outlasts`, count ONLY credits that actually expire at `resetsAt`.
         let burnHint: String
         if remPct <= 5.0 {
             burnHint = "已清完"
-        } else if let limit, limit > 0, let usedAmount = amount, (unit ?? "").lowercased().contains("credit") {
-            let remCredits = max(0, limit - usedAmount)
+        } else if let expRem = expiringCreditsRemaining {
             let daysLeft = max(1.0, secondsLeft / 86400.0)
-            let perDay = remCredits / daysLeft
+            let perDay = expRem / daysLeft
+            let prefix = urgency == .tight ? "建议日均 ≤" : "日均可用"
             if perDay >= 1000 {
-                burnHint = String(format: "日均可用 %.1fK 积分", perDay / 1000.0)
+                burnHint = String(format: "\(prefix) %.1fK 积分", perDay / 1000.0)
             } else {
-                burnHint = "日均可用 \(Int(perDay.rounded())) 积分"
+                burnHint = "\(prefix) \(Int(perDay.rounded())) 积分"
             }
-        } else if secondsLeft <= 18 * 3600 {
+        } else if secondsLeft <= 24 * 3600 {
             let hoursLeft = max(0.5, secondsLeft / 3600.0)
             let perHour = min(100, Int((remPct / hoursLeft).rounded()))
-            burnHint = "时均可用 \(max(1, perHour))%"
+            burnHint = urgency == .tight ? "建议时均 ≤ \(max(1, perHour))%" : "时均可用 \(max(1, perHour))%"
         } else {
-            let daysLeft = max(1.0, secondsLeft / 86400.0)
+            let daysLeft = secondsLeft / 86400.0
             let perDay = min(100, Int((remPct / daysLeft).rounded()))
-            burnHint = "日均可用 \(max(1, perDay))%"
+            burnHint = urgency == .tight ? "建议日均 ≤ \(max(1, perDay))%" : "日均可用 \(max(1, perDay))%"
         }
 
-        // Higher score = higher priority to burn right now before it expires
-        let effectiveDays = max(0.15, secondsLeft / 86400.0)
-        let dailyBurnNeed = remPct / effectiveDays
-        let urgencyBonus: Double = urgency == .sprint ? 25.0 : (urgency == .useFirst ? 8.0 : 0.0)
-        let priorityScore = remPct <= 5.0 ? -1.0 : (dailyBurnNeed + urgencyBonus)
+        // Normalized priority score so fresh 5h windows (0% surplus) never drown out
+        // multi-day surplus windows, and tight/conserving windows always sink to the bottom.
+        let rateBonus: Double = isShortWindow
+            ? min(25.0, (remPct / max(1.0, secondsLeft / 3600.0)) * 0.4)
+            : min(25.0, remPct / max(0.5, secondsLeft / 86400.0))
+        let surplusPts = max(-20.0, min(40.0, (surplus ?? 0) * 100.0))
+        let priorityScore: Double
+        switch urgency {
+        case .depleted:
+            priorityScore = -1.0
+        case .tight:
+            priorityScore = max(0.0, 5.0 + surplusPts * 0.25)
+        case .steady:
+            priorityScore = 25.0 + surplusPts + min(15.0, rateBonus)
+        case .useFirst:
+            priorityScore = 60.0 + surplusPts + min(20.0, rateBonus)
+        case .sprint:
+            priorityScore = 100.0 + surplusPts + rateBonus
+        }
 
         return MagpieResetPace(
             resetDate: resetDate,
@@ -676,7 +741,7 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, used, remaining, resetsAt, limit, amount, display, unit, pool, aside, notReadSince, runsOutAt
+        case name, used, remaining, resetsAt, limit, amount, display, unit, pool, aside, notReadSince, runsOutAt, runsOut, outlasts
     }
 
     init(
@@ -691,7 +756,9 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
         pool: String? = nil,
         aside: Bool? = nil,
         notReadSince: String? = nil,
-        runsOutAt: String? = nil
+        runsOutAt: String? = nil,
+        runsOut: Double? = nil,
+        outlasts: Double? = nil
     ) {
         self.name = name
         self.used = used
@@ -705,6 +772,8 @@ struct MagpieQuotaWindow: Identifiable, Decodable, Equatable {
         self.aside = aside
         self.notReadSince = notReadSince
         self.runsOutAt = runsOutAt
+        self.runsOut = runsOut
+        self.outlasts = outlasts
     }
 }
 
@@ -829,19 +898,42 @@ struct MagpieResetQueueItem: Identifiable, Equatable {
         var items: [MagpieResetQueueItem] = []
         var seen: Set<String> = []
 
-        for entry in entries where entry.hasLiveQuota {
+        for entry in entries where entry.hasLiveQuota && entry.readDeferred != true {
             switch entry.summaryLayout {
             case let .pooled(pools):
                 for pool in pools {
+                    // A short (5h) window cannot exceed its pool's longer (7d) bottleneck.
+                    let longBottleneck = pool.meters
+                        .filter { ($0.inferredWindowSeconds ?? 7 * 86400) > 24 * 3600 }
+                        .compactMap(\.effectiveRemainingPct)
+                        .min()
                     for meter in pool.meters {
-                        appendIfEligible(entry: entry, poolName: pool.poolName, window: meter, referenceDate: referenceDate, seen: &seen, out: &items)
+                        let isShort = (meter.inferredWindowSeconds ?? 7 * 86400) <= 24 * 3600
+                        let cap = isShort ? longBottleneck : nil
+                        appendIfEligible(entry: entry, poolName: pool.poolName, window: meter, cappedRemainingPct: cap, referenceDate: referenceDate, seen: &seen, out: &items)
                     }
                 }
-            case let .creditPool(primary, _):
-                appendIfEligible(entry: entry, poolName: nil, window: primary, referenceDate: referenceDate, seen: &seen, out: &items)
+            case let .creditPool(primary, breakdown):
+                // When the aggregate credit pool includes non-expiring bonus credits (`outlasts`),
+                // prefer the matching expiring subscription pool (e.g. WorkBuddy "Credits") for burn advice.
+                if (primary.outlasts ?? 0) > 0,
+                   let expiringSub = breakdown.first(where: {
+                       !($0.resetsAt ?? "").isEmpty && $0.resetsAt == primary.resetsAt && ($0.limit ?? 0) > 0
+                   })
+                {
+                    appendIfEligible(entry: entry, poolName: nil, window: expiringSub, cappedRemainingPct: nil, referenceDate: referenceDate, seen: &seen, out: &items)
+                } else {
+                    appendIfEligible(entry: entry, poolName: nil, window: primary, cappedRemainingPct: nil, referenceDate: referenceDate, seen: &seen, out: &items)
+                }
             case let .flat(primary, _):
+                let longBottleneck = primary
+                    .filter { ($0.inferredWindowSeconds ?? 7 * 86400) > 24 * 3600 }
+                    .compactMap(\.effectiveRemainingPct)
+                    .min()
                 for win in primary {
-                    appendIfEligible(entry: entry, poolName: nil, window: win, referenceDate: referenceDate, seen: &seen, out: &items)
+                    let isShort = (win.inferredWindowSeconds ?? 7 * 86400) <= 24 * 3600
+                    let cap = isShort ? longBottleneck : nil
+                    appendIfEligible(entry: entry, poolName: nil, window: win, cappedRemainingPct: cap, referenceDate: referenceDate, seen: &seen, out: &items)
                 }
             }
         }
@@ -869,11 +961,12 @@ struct MagpieResetQueueItem: Identifiable, Equatable {
         entry: MagpieQuotaEntry,
         poolName: String?,
         window: MagpieQuotaWindow,
+        cappedRemainingPct: Double? = nil,
         referenceDate: Date,
         seen: inout Set<String>,
         out: inout [MagpieResetQueueItem]
     ) {
-        guard let pace = window.resetPace(referenceDate: referenceDate) else { return }
+        guard let pace = window.resetPace(referenceDate: referenceDate, cappedRemainingPct: cappedRemainingPct) else { return }
         let remPct = Int(pace.remainingPct.rounded())
         guard remPct > 5 else { return }
         let uid = "\(entry.id)|\(poolName ?? "")|\(window.shortLabel)|\(window.resetsAt ?? "")"
@@ -886,7 +979,7 @@ struct MagpieResetQueueItem: Identifiable, Equatable {
                 planBadge: entry.shortPlanBadge,
                 poolName: poolName,
                 windowLabel: window.shortLabel,
-                remainingFraction: window.remainingFraction,
+                remainingFraction: min(max(pace.remainingPct / 100.0, 0), 1),
                 remainingPct: remPct,
                 pace: pace,
                 entryName: entry.name

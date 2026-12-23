@@ -250,15 +250,15 @@ struct RadarSettingsSheet: View {
                 // 5. Custom Editorial Focus
                 Section {
                     TextField(
-                        "例如：重点关注 AI Agent、端侧推理、Swift/Rust 效率工具",
+                        "想学端侧推理，用 Swift 举例，多讲成本和反例",
                         text: $draft.customFocus,
                         axis: .vertical
                     )
                     .lineLimit(2...4)
                 } header: {
-                    Text("自定义关注偏好（可选）")
+                    Text("想学什么（可选）")
                 } footer: {
-                    Text("填写后，AI 在筛选热点与撰写深度拆解时会优先向你的关注方向倾斜。")
+                    Text("写下关注的方向、已有基础或想练的场景。新一期的选题、课堂和文章深挖会参考这里的偏好。")
                 }
             }
             .navigationTitle("AI 视野配置")

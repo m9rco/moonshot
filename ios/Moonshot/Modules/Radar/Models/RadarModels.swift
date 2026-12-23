@@ -223,9 +223,12 @@ struct RadarSituation: Decodable, Equatable {
     let crossSourceSignals: [RadarCrossSourceSignal]
     let debates: [RadarDebate]
     let actionRadar: RadarActionRadar
+    let lessons: [RadarLesson]
+    let lessonModel: String
 
     private enum CodingKeys: String, CodingKey {
-        case mood, debates
+        case mood, debates, lessons
+        case lessonModel = "lesson_model"
         case moodTone = "mood_tone"
         case strategicVerdict = "strategic_verdict"
         case wordCloud = "word_cloud"
@@ -244,6 +247,81 @@ struct RadarSituation: Decodable, Equatable {
         crossSourceSignals = (try? c.decode([RadarCrossSourceSignal].self, forKey: .crossSourceSignals)) ?? []
         debates = (try? c.decode([RadarDebate].self, forKey: .debates)) ?? []
         actionRadar = (try? c.decode(RadarActionRadar.self, forKey: .actionRadar)) ?? RadarActionRadar()
+        lessonModel = (try? c.decode(String.self, forKey: .lessonModel)) ?? ""
+        lessons = (try? c.decode([RadarLesson].self, forKey: .lessons)) ?? []
+    }
+}
+
+// Lessons reference this edition's articles by one-based position, never by a model-generated URL.
+struct RadarLesson: Decodable, Identifiable, Equatable {
+    struct Perspective: Decodable, Equatable {
+        let angle: String
+        let insight: String
+    }
+
+    struct Reading: Identifiable {
+        let id: String
+        let section: RadarSection
+        let index: Int
+        var item: RadarItem { section.items[index] }
+    }
+
+    let concept: String
+    let intuition: String
+    let mechanism: String
+    let perspectives: [Perspective]
+    let example: String
+    let counterexample: String
+    let experiment: String
+    let question: String
+    let answer: String
+    let sources: [String]
+
+    var id: String { concept.lowercased() }
+    var isReadable: Bool { !concept.isEmpty && !intuition.isEmpty && !mechanism.isEmpty }
+    var hasQuiz: Bool { !question.isEmpty && !answer.isEmpty }
+
+    private enum CodingKeys: String, CodingKey {
+        case concept, intuition, mechanism, perspectives, example, counterexample, experiment, question, answer, sources
+    }
+
+    init(from decoder: Decoder) throws {
+        // A malformed lesson must not take the rest of a day's lessons down with it.
+        let c = try? decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String {
+            (try? c?.decode(String.self, forKey: key))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        concept = text(.concept)
+        intuition = text(.intuition)
+        mechanism = text(.mechanism)
+        example = text(.example)
+        counterexample = text(.counterexample)
+        experiment = text(.experiment)
+        question = text(.question)
+        answer = text(.answer)
+        sources = (try? c?.decode([String].self, forKey: .sources)) ?? []
+        perspectives = ((try? c?.decode([Perspective].self, forKey: .perspectives)) ?? [])
+            .filter { !$0.angle.isEmpty && !$0.insight.isEmpty }
+    }
+
+    func readings(in sections: [RadarSection]) -> [Reading] {
+        var seen = Set<String>()
+        return sources.compactMap { ref in
+            let parts = ref.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, let n = Int(parts[1]), n > 0, String(n) == parts[1],
+                  let section = sections.first(where: { $0.id == parts[0] }),
+                  n <= section.items.count, seen.insert(ref).inserted else { return nil }
+            return Reading(id: ref, section: section, index: n - 1)
+        }
+    }
+}
+
+extension RadarEdition {
+    var lessons: [RadarLesson] {
+        var seen = Set<String>()
+        return (situation?.lessons ?? []).filter {
+            $0.isReadable && !$0.readings(in: sections).isEmpty && seen.insert($0.id).inserted
+        }
     }
 }
 
@@ -479,6 +557,7 @@ struct RadarDeepDive: Decodable, Equatable {
     let risksAndLimits: [String]
     let actionableTakeaways: [String]
     let followUpQuestions: [String]
+    let lesson: RadarLesson?
     let createdAt: String
     let cached: Bool
 
@@ -490,7 +569,7 @@ struct RadarDeepDive: Decodable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case title, tldr, mechanism, strengths, cached
+        case title, tldr, mechanism, strengths, cached, lesson
         case cacheKey = "cache_key"
         case fetchedSource = "fetched_source"
         case fetchedURL = "fetched_url"
@@ -516,6 +595,8 @@ struct RadarDeepDive: Decodable, Equatable {
         risksAndLimits = (try? c.decode([String].self, forKey: .risksAndLimits)) ?? []
         actionableTakeaways = (try? c.decode([String].self, forKey: .actionableTakeaways)) ?? []
         followUpQuestions = (try? c.decode([String].self, forKey: .followUpQuestions)) ?? []
+        let decoded = try? c.decode(RadarLesson.self, forKey: .lesson)
+        lesson = decoded?.isReadable == true ? decoded : nil
         createdAt = (try? c.decode(String.self, forKey: .createdAt)) ?? ""
         cached = (try? c.decode(Bool.self, forKey: .cached)) ?? false
     }
@@ -755,7 +836,7 @@ struct RadarStatusResponse: Decodable, Equatable {
         switch stage {
         case "fetching_sources": return "正在抓取 4 大信源…"
         case "analyzing_with_ai": return "正在并行 AI 深度分析…"
-        case "synthesizing_headline": return "正在提炼本期跨栏目头条…"
+        case "synthesizing_headline": return "正在整理局势、课堂和自测题…"
         case "delivering_push": return "正在发送推送通知…"
         case "error": return "上次运行异常"
         default: return "就绪"

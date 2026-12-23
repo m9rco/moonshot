@@ -346,11 +346,13 @@ final class MagpieTests: XCTestCase {
         XCTAssertEqual(byBurn[0].windowLabel, "5 小时")
         XCTAssertEqual(byBurn[0].pace.urgency, .sprint)
         XCTAssertTrue(byBurn[0].pace.burnHint.contains("时均可用"))
-        // AGY Gemini 87% / 5d (17.4%/d) ranks ahead of ChatGPT 43% / 5.2d (8.3%/d) and WorkBuddy 76% / 21d
+        // AGY Gemini 87% / 5d (useFirst) ranks ahead of WorkBuddy (steady +6%), while tight ChatGPT 7d (-31%) sinks to the bottom
         XCTAssertEqual(byBurn[1].poolName, "Gemini")
-        XCTAssertEqual(byBurn[2].windowLabel, "7 天")
-        XCTAssertEqual(byBurn[3].serviceName, "WorkBuddy")
-        XCTAssertTrue(byBurn[3].pace.burnHint.contains("积分"))
+        XCTAssertEqual(byBurn[2].serviceName, "WorkBuddy")
+        XCTAssertTrue(byBurn[2].pace.burnHint.contains("积分"))
+        XCTAssertEqual(byBurn[3].windowLabel, "7 天")
+        XCTAssertEqual(byBurn[3].pace.urgency, .tight)
+        XCTAssertTrue(byBurn[3].pace.burnHint.contains("建议日均 ≤"))
 
         let bySoonest = MagpieResetQueueItem.buildQueue(from: [wbEntry, agyEntry, shortEntry], sort: .soonestReset, referenceDate: now)
         XCTAssertEqual(bySoonest[0].windowLabel, "5 小时")
@@ -367,5 +369,101 @@ final class MagpieTests: XCTestCase {
         alerts.receive(category: MagpieStore.resetNotificationCategory, action: UNNotificationDefaultActionIdentifier)
         XCTAssertTrue(alerts.openMagpieRequested)
         XCTAssertEqual(alerts.presentation(for: MagpieStore.resetNotificationCategory), [.banner, .list, .sound])
+    }
+
+    func testAccurateCapacityProjectionsAcrossDeferredAgyOutlastsWorkBuddyAndTightCodex() throws {
+        let now = try XCTUnwrap(MagpieISOParser.parse("2026-12-24T01:20:00+08:00"))
+
+        // 1. Stale deferred Antigravity reading (3 days old) must be flagged and excluded from burn-sprint queue
+        let staleAgyJSON = #"""
+        {
+          "provider": "sg/agy-tui",
+          "name": "Antigravity (agy TUI) · SG Magpie",
+          "kind": "subscription",
+          "plan": "Google AI Ultra",
+          "user": "ultra@example.com",
+          "from": "SG Magpie",
+          "asOf": "2026-12-21T12:19:54+08:00",
+          "readDeferred": true,
+          "readWhenAsked": true,
+          "windows": [
+            {"name": "Gemini · 7 days", "used": 13, "remaining": 87, "resetsAt": "2026-12-26T23:50:19Z", "pool": "Gemini", "aside": true},
+            {"name": "Gemini · 5 hours", "used": 0, "remaining": 100, "notReadSince": "2026-12-21T05:52:01Z", "pool": "Gemini", "aside": true}
+          ]
+        }
+        """#
+        let staleAgy = try JSONDecoder().decode(MagpieQuotaEntry.self, from: Data(staleAgyJSON.utf8))
+        XCTAssertTrue(staleAgy.needsTargetedRefresh)
+        XCTAssertTrue(staleAgy.isStaleReading(referenceDate: now))
+        XCTAssertTrue(MagpieResetQueueItem.buildQueue(from: [staleAgy], sort: .burnPriority, referenceDate: now).isEmpty)
+        let freshLabel = MagpieFormat.freshnessLabel("2026-12-21T12:19:54+08:00", deferred: true, referenceDate: now)
+        XCTAssertTrue(freshLabel.isStale)
+        XCTAssertTrue(freshLabel.text.contains("待刷新"))
+        XCTAssertTrue(staleAgy.windows[1].isUnactivated)
+
+        // 2. Live Antigravity: Gemini 5h=96% (4h45m left, ~0% surplus) + 7d=68% (3.27d left, +21% surplus), Claude 7d=0% + 5h=100%
+        let liveAgy = MagpieQuotaEntry(
+            provider: "sg/agy-tui",
+            name: "Antigravity (agy TUI) · SG Magpie",
+            kind: "subscription",
+            user: "ultra@example.com",
+            plan: "Google AI Ultra",
+            from: "SG Magpie",
+            readAt: "2026-12-24T01:20:01+08:00",
+            windows: [
+                MagpieQuotaWindow(name: "Gemini · 7 days", used: 32.4, remaining: 67.6, resetsAt: "2026-12-26T23:50:19Z", pool: "Gemini", aside: true),
+                MagpieQuotaWindow(name: "Gemini · 5 hours", used: 3.8, remaining: 96.2, resetsAt: "2026-12-23T22:04:58Z", pool: "Gemini", aside: true),
+                MagpieQuotaWindow(name: "Claude & GPT · 7 days", used: 100, remaining: 0, resetsAt: "2026-12-29T05:41:35Z", pool: "Claude & GPT", aside: true),
+                MagpieQuotaWindow(name: "Claude & GPT · 5 hours", used: 0, remaining: 100, resetsAt: "2026-12-23T22:04:58Z", pool: "Claude & GPT", aside: true),
+            ]
+        )
+        // Workbench headline must reflect true pool bottleneck min(96.2, 67.6) = 68%, NOT 96%
+        XCTAssertEqual(liveAgy.workbenchHeadlinePct, 68)
+
+        // 3. WorkBuddy with 30,500 non-expiring `outlasts` credits -> burn hint uses only ~19.4K expiring credits (~1.0K/day, not 2.6K/day)
+        let wb = MagpieQuotaEntry(
+            provider: "workbuddy",
+            name: "WorkBuddy",
+            kind: "subscription",
+            user: "Demo",
+            plan: "Pro",
+            readAt: "2026-12-24T01:18:03+08:00",
+            windows: [
+                MagpieQuotaWindow(name: "Credits", used: 3.12, remaining: 96.88, resetsAt: "2027-01-12T05:54:02Z", limit: 20000, amount: 623.69, unit: "credits", aside: true, runsOut: 19376.31),
+                MagpieQuotaWindow(name: "Extra credits", used: 33.55, remaining: 66.45, limit: 45900, amount: 15400, unit: "credits", aside: true, runsOut: 100),
+                MagpieQuotaWindow(name: "Total credits", used: 24.32, remaining: 75.68, resetsAt: "2027-01-12T05:54:02Z", limit: 65900, amount: 16023.69, unit: "credits", aside: false, runsOut: 100, outlasts: 30500),
+            ]
+        )
+        let wbTotalPace = try XCTUnwrap(wb.windows[2].resetPace(referenceDate: now))
+        XCTAssertEqual(wbTotalPace.burnHint, "日均可用 992 积分")
+
+        // 4. Tight Codex Pro (27% left, 3.2d left -> -19% tight)
+        let codex = MagpieQuotaEntry(
+            provider: "sg/codex",
+            name: "ChatGPT · SG Magpie",
+            kind: "subscription",
+            user: "pro@example.com",
+            plan: "pro",
+            from: "SG Magpie",
+            readAt: "2026-12-24T01:17:52+08:00",
+            windows: [
+                MagpieQuotaWindow(name: "7 days", used: 73, remaining: 27, resetsAt: "2026-12-27T05:58:56+08:00"),
+            ]
+        )
+
+        let queue = MagpieResetQueueItem.buildQueue(from: [codex, liveAgy, wb], sort: .burnPriority, referenceDate: now)
+        // Claude & GPT 5h must be excluded because Claude & GPT 7d is 0% exhausted!
+        XCTAssertFalse(queue.contains { $0.poolName == "Claude & GPT" })
+        // Gemini 5h is capped by Gemini 7d (68%) and has low surplus, so WorkBuddy sprint (+33%) and Gemini 7d (+21%) rank ABOVE Gemini 5h and tight Codex
+        let wbIdx = try XCTUnwrap(queue.firstIndex { $0.serviceName == "WorkBuddy" })
+        let gem7dIdx = try XCTUnwrap(queue.firstIndex { $0.poolName == "Gemini" && $0.windowLabel == "7 天" })
+        let gem5hIdx = try XCTUnwrap(queue.firstIndex { $0.poolName == "Gemini" && $0.windowLabel == "5 小时" })
+        let codexIdx = try XCTUnwrap(queue.firstIndex { $0.provider == "sg/codex" })
+        XCTAssertLessThan(wbIdx, gem5hIdx)
+        XCTAssertLessThan(gem7dIdx, gem5hIdx)
+        XCTAssertLessThan(gem5hIdx, codexIdx)
+        XCTAssertEqual(queue[gem5hIdx].remainingPct, 68)
+        XCTAssertEqual(queue[codexIdx].pace.urgency, .tight)
+        XCTAssertEqual(queue[codexIdx].pace.burnHint, "建议日均 ≤ 8%")
     }
 }

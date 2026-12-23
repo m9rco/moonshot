@@ -418,7 +418,9 @@ struct MagpieRootView: View {
                 .padding(.vertical, 4)
             } else {
                 ForEach(activeQuotas) { entry in
-                    MagpieQuotaCardView(entry: entry, accent: accent)
+                    MagpieQuotaCardView(entry: entry, accent: accent) {
+                        Task { await store.refreshQuotaProvider(entry.provider) }
+                    }
                 }
             }
 

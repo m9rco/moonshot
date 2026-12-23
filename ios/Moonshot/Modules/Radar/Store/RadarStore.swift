@@ -13,7 +13,14 @@ final class RadarStore: ObservableObject {
     @Published var status: RadarStatusResponse?
     @Published var editions: [RadarEditionSummary] = []
     @Published var selectedEdition: RadarEdition?
-    @Published var config: RadarConfig = RadarConfig()
+    @Published var config: RadarConfig = RadarConfig() {
+        didSet {
+            if config.customFocus != oldValue.customFocus {
+                deepDives.removeAll()
+                deepDiveErrors.removeAll()
+            }
+        }
+    }
     @Published var availableModels: [RadarAvailableModel] = []
     @Published var nextRunAt: String?
     @Published var feishuConfigured = false
@@ -22,9 +29,10 @@ final class RadarStore: ObservableObject {
     @Published var isTriggering = false
     @Published var isSavingConfig = false
     @Published var isPushing = false
-    @Published var deepDives: [String: RadarDeepDive] = [:]
-    @Published var loadingDeepDiveIDs: Set<String> = []
-    @Published var deepDiveErrors: [String: String] = [:]
+    // The same headline and URL can recur with a different lesson context in a later edition.
+    @Published var deepDives: [RadarItem: RadarDeepDive] = [:]
+    @Published var loadingDeepDives: Set<RadarItem> = []
+    @Published var deepDiveErrors: [RadarItem: String] = [:]
     @Published var errorMessage: String?
     @Published var actionNotice: String?
 
@@ -214,19 +222,22 @@ final class RadarStore: ObservableObject {
 
     func loadDeepDive(for item: RadarItem, using magpie: MagpieStore, force: Bool = false) async {
         guard let (endpoint, key) = resolveCredentials(from: magpie) else {
-            deepDiveErrors[item.id] = "请先在 Magpie 页面连接主控网关。"
+            deepDiveErrors[item] = "请先在 Magpie 页面连接主控网关。"
             return
         }
-        if !force, deepDives[item.id] != nil { return }
-        loadingDeepDiveIDs.insert(item.id)
-        deepDiveErrors[item.id] = nil
-        defer { loadingDeepDiveIDs.remove(item.id) }
+        if !force, deepDives[item] != nil { return }
+        guard loadingDeepDives.insert(item).inserted else { return }
+        let focus = config.customFocus
+        deepDiveErrors[item] = nil
+        defer { loadingDeepDives.remove(item) }
         do {
             let result = try await client.fetchDeepDive(endpoint: endpoint, apiKey: key, item: item, force: force)
-            deepDives[item.id] = result
+            guard focus == config.customFocus else { return }
+            deepDives[item] = result
             Haptics.notify(.success)
         } catch {
-            deepDiveErrors[item.id] = error.localizedDescription
+            guard focus == config.customFocus else { return }
+            deepDiveErrors[item] = error.localizedDescription
             Haptics.notify(.error)
         }
     }

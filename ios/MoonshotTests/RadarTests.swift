@@ -117,6 +117,7 @@ final class RadarTests: XCTestCase {
         XCTAssertFalse(item.matches(keyword: "nonexistent"))
 
         let sit = try XCTUnwrap(ed.situation)
+        XCTAssertTrue(ed.lessons.isEmpty)
         XCTAssertEqual(sit.mood, "生态洗牌")
         XCTAssertEqual(sit.wordCloud.first?.term, "Agent")
         XCTAssertEqual(sit.wordCloud.first?.weight, 10)
@@ -180,6 +181,72 @@ final class RadarTests: XCTestCase {
         XCTAssertTrue(ddResp.deepDive.fetchedSource)
         XCTAssertEqual(ddResp.deepDive.shortModelName, "hy4flash-free")
         XCTAssertEqual(ddResp.deepDive.strengths, ["优势1"])
+        XCTAssertNil(ddResp.deepDive.lesson)
+    }
+
+    func testClassroomResolvesOnlyValidReadingsAndKeepsDistinctLessons() throws {
+        let json = #"""
+        {
+          "sections": [
+            {"id":"aihot","items":[{"title":"缓存失效"},{"title":"推理变慢"}]},
+            {"id":"github","items":[{"title":"性能分析器"}]}
+          ],
+          "situation": {
+            "lesson_model":"test/hy",
+            "lessons":[
+              null,
+              {"concept":"缓存","intuition":"复用上次结果","mechanism":"  ","sources":["aihot:1"]},
+              {"concept":"控制变量","intuition":"只改一项","mechanism":"固定输入","sources":["missing:1"]},
+              {"concept":"奥卡姆剃刀","intuition":"解释力相当时，优先检验额外假设少的解释。","mechanism":"比较预测与实测。",
+               "sources":["aihot:0","aihot:2","aihot:3","aihot:2","github:1","aihot:-1","aihot:01","aihot:1:2","https://example.com"],
+               "question":"怎样区分缓存失效与推理变慢？","answer":"比较命中缓存前后的分段延迟。",
+               "perspectives":[{"angle":"工程","insight":"分别计时"}]},
+              {"concept":" 奥卡姆剃刀 ","intuition":"重复","mechanism":"重复","sources":["aihot:1"]},
+              {"concept":"控制变量","intuition":"只改一项","mechanism":"固定输入","sources":["aihot:1"],"question":"比较什么？","answer":" "}
+            ]
+          }
+        }
+        """#
+        let edition = try JSONDecoder().decode(RadarEdition.self, from: Data(json.utf8))
+        XCTAssertEqual(edition.situation?.lessonModel, "test/hy")
+        let lessons = edition.lessons
+        XCTAssertEqual(lessons.map(\.concept), ["奥卡姆剃刀", "控制变量"])
+        let first = try XCTUnwrap(lessons.first)
+        let readings = first.readings(in: edition.sections)
+        XCTAssertEqual(readings.map(\.id), ["aihot:2", "github:1"])
+        XCTAssertEqual(readings.map(\.item.title), ["推理变慢", "性能分析器"])
+        XCTAssertEqual(first.perspectives.first?.angle, "工程")
+        XCTAssertTrue(first.hasQuiz)
+        XCTAssertEqual(lessons.last?.hasQuiz, false)
+    }
+
+    func testDeepDiveLessonUsesItsParentArticleAndRequiresReadableContent() throws {
+        let json = #"""
+        {"lesson":{"concept":"控制变量","intuition":"只改一项","mechanism":"固定输入，切换模型。","answer":"比较延迟"}}
+        """#
+        let dive = try JSONDecoder().decode(RadarDeepDive.self, from: Data(json.utf8))
+        let lesson = try XCTUnwrap(dive.lesson)
+        XCTAssertTrue(lesson.sources.isEmpty)
+        XCTAssertFalse(lesson.hasQuiz)
+
+        let partial = #"{"tldr":"原摘要","lesson":{"concept":"控制变量","intuition":42}}"#
+        let incomplete = try JSONDecoder().decode(RadarDeepDive.self, from: Data(partial.utf8))
+        XCTAssertNil(incomplete.lesson)
+        XCTAssertEqual(incomplete.tldr, "原摘要")
+    }
+
+    func testLessonCacheTracksArticleContextAndLearningFocus() throws {
+        let decoder = JSONDecoder()
+        let first = try decoder.decode(RadarItem.self, from: Data(#"{"title":"缓存","takeaway":"命中率"}"#.utf8))
+        let next = try decoder.decode(RadarItem.self, from: Data(#"{"title":"缓存","takeaway":"回源成本"}"#.utf8))
+        let store = RadarStore()
+        store.deepDives[first] = try decoder.decode(RadarDeepDive.self, from: Data(#"{"tldr":"缓存命中率"}"#.utf8))
+        XCTAssertEqual(first.id, next.id)
+        XCTAssertNil(store.deepDives[next])
+        store.config.temperature = 0.2
+        XCTAssertNotNil(store.deepDives[first])
+        store.config.customFocus = "多讲推理成本"
+        XCTAssertTrue(store.deepDives.isEmpty)
     }
 
     func testRouterAndAlertsRouteRadarDeepLinkAndNotification() throws {

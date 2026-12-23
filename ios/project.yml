@@ -29,8 +29,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOONSHOT_APP_BUNDLE_ID)
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: Apple Development
-        MARKETING_VERSION: "0.2.19"
-        CURRENT_PROJECT_VERSION: 33
+        MARKETING_VERSION: "0.2.20"
+        CURRENT_PROJECT_VERSION: 34
         INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_OBJC_BRIDGING_HEADER: Moonshot/Bridging/Moonshot-Bridging-Header.h
@@ -62,8 +62,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: MoonshotStatusWidget/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Moonshot Status
-        MARKETING_VERSION: "0.2.19"
-        CURRENT_PROJECT_VERSION: 33
+        MARKETING_VERSION: "0.2.20"
+        CURRENT_PROJECT_VERSION: 34
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
         TARGETED_DEVICE_FAMILY: "1,2"

@@ -289,6 +289,7 @@ struct MagpieBrandBadge: View {
 struct MagpieQuotaCardView: View {
     let entry: MagpieQuotaEntry
     let accent: Color
+    var onRefresh: (() -> Void)? = nil
     @State private var showModelDetails = false
 
     var body: some View {
@@ -377,9 +378,30 @@ struct MagpieQuotaCardView: View {
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.green)
             } else if let ts = entry.freshnessTimestamp {
-                Text(MagpieFormat.clockTime(ts))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                let fresh = MagpieFormat.freshnessLabel(ts, deferred: entry.readDeferred == true)
+                if fresh.isStale, let onRefresh {
+                    Button {
+                        Haptics.selection()
+                        onRefresh()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(fresh.text)
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("刷新该渠道实时额度")
+                } else {
+                    Text(fresh.text)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(fresh.isStale ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.tertiary))
+                }
             }
         }
     }
@@ -409,9 +431,15 @@ struct MagpieQuotaCardView: View {
                         }
                     }
 
+                    let longBottleneck = pool.meters
+                        .filter { ($0.inferredWindowSeconds ?? 7 * 86400) > 24 * 3600 }
+                        .compactMap(\.effectiveRemainingPct)
+                        .min()
+
                     HStack(alignment: .top, spacing: 10) {
                         ForEach(pool.meters) { meter in
-                            compactMeterTile(meter)
+                            let isShort = (meter.inferredWindowSeconds ?? 7 * 86400) <= 24 * 3600
+                            compactMeterTile(meter, cappedRemainingPct: isShort ? longBottleneck : nil)
                         }
                     }
                 }
@@ -452,11 +480,14 @@ struct MagpieQuotaCardView: View {
         }
     }
 
-    private func compactMeterTile(_ meter: MagpieQuotaWindow) -> some View {
-        let remFrac = meter.remainingFraction
-        let pct = Int((meter.effectiveRemainingPct ?? (remFrac * 100)).rounded())
-        let color = MagpieQuotaStyle.color(forRemainingFraction: remFrac)
-        let pace = meter.resetPace()
+    private func compactMeterTile(_ meter: MagpieQuotaWindow, cappedRemainingPct: Double? = nil) -> some View {
+        let rawFrac = meter.remainingFraction
+        let rawPct = meter.effectiveRemainingPct ?? (rawFrac * 100)
+        let effectivePct = cappedRemainingPct.map { min(rawPct, max(0, $0)) } ?? rawPct
+        let remFrac = min(max(effectivePct / 100.0, 0), 1)
+        let pct = Int(effectivePct.rounded())
+        let color = meter.isUnactivated ? Color.secondary : MagpieQuotaStyle.color(forRemainingFraction: remFrac)
+        let pace = meter.resetPace(cappedRemainingPct: cappedRemainingPct)
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
@@ -465,10 +496,17 @@ struct MagpieQuotaCardView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                Text(pct <= 0 ? "已清完" : "余 \(pct)%")
-                    .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(pct <= 0 ? Color.teal : color)
-                    .lineLimit(1)
+                if meter.isUnactivated {
+                    Text("待激活")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(pct <= 0 ? "已清完" : "余 \(pct)%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(pct <= 0 ? Color.teal : color)
+                        .lineLimit(1)
+                }
             }
             MagpieRemainingBar(
                 remainingFraction: remFrac,
@@ -522,6 +560,15 @@ struct MagpieQuotaCardView: View {
                         Text(creditSummary)
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    if let outlasts = primary.outlasts, outlasts > 0 {
+                        Text("含 \(MagpieFormat.compactNumber(outlasts)) 不过期")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.10), in: Capsule())
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
@@ -1012,6 +1059,28 @@ enum MagpieFormat {
         formatterLock.lock()
         defer { formatterLock.unlock() }
         return todayFormatter.string(from: date)
+    }
+
+    /// Distinguishes today's live readings (`12:19`) from stale or deferred snapshots (`12-21 · 待刷新`).
+    static func freshnessLabel(
+        _ iso: String,
+        deferred: Bool = false,
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) -> (text: String, isStale: Bool) {
+        guard let date = parseISO(iso) else {
+            return (deferred ? "待刷新" : "", deferred)
+        }
+        let age = referenceDate.timeIntervalSince(date)
+        let isOld = age > 6 * 3600 || !calendar.isDate(date, inSameDayAs: referenceDate)
+        let isStale = deferred || age > 6 * 3600
+        formatterLock.lock()
+        let base = isOld ? fullDateFormatter.string(from: date) : todayFormatter.string(from: date)
+        formatterLock.unlock()
+        if deferred {
+            return ("\(base) · 待刷新", true)
+        }
+        return (base, isStale)
     }
 
     static func relativeReset(_ iso: String?) -> String? {
